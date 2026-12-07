@@ -6,7 +6,7 @@
 
 HarmonyOS 原生 App · 离线优先 · 多设备同步
 
-![HarmonyOS](https://img.shields.io/badge/HarmonyOS-ArkTS-000000?logo=huawei&logoColor=white) ![ArkUI](https://img.shields.io/badge/UI-ArkUI-1F2329) ![API](https://img.shields.io/badge/HarmonyOS%20API-6.1.0(23)-4169E1)
+![HarmonyOS](https://img.shields.io/badge/HarmonyOS-ArkTS-000000?logo=huawei&logoColor=white) ![ArkUI](https://img.shields.io/badge/UI-ArkUI-1F2329) ![API](https://img.shields.io/badge/HarmonyOS%20API-6.1.0(23)-4169E1) ![License](https://img.shields.io/badge/License-Apache%202.0-9C27B0)
 
 <p align="center">
   <img src="https://vaedu-obs.obs.cn-south-1.myhuaweicloud.com/timer.jpg" width="22%" />
@@ -144,3 +144,7 @@ resources/rawfile/holidays.json    节假日数据（离线可用）
 - 五 Tab 主框架与全部页面（计时 / 日历 / 统计 / 工具箱 / 我的）已实现。
 - 华为账号登录、云同步 Push / Pull、计时跨设备互斥、游客数据迁移已实现。
 - 已在真机（Mate 80 / HarmonyOS 6）验证核心链路。
+
+## 许可证
+
+[Apache License 2.0](LICENSE)
