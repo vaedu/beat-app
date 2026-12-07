@@ -1,0 +1,627 @@
+/**
+ * 主入口：初始化（BeatStore / BeatHoliday）、隐私政策弹窗（PRV-001）、
+ * 顶部栏（通知铃铛）、五页 Tabs（计时 / 日历 / 统计 / 工具 / 我的）懒加载 +
+ * 液态玻璃浮动底部导航（沉浸式安全区适配）、欢迎页全屏覆盖、新手引导、
+ * 通知中心 Sheet、Toast 与激励词弹层
+ */
+import { window } from '@kit.ArkUI';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { BeatStore } from '../data/BeatStore';
+import { BeatHoliday } from '../service/BeatHoliday';
+import { BeatMotiv } from '../service/BeatMotiv';
+import { BeatTheme } from '../utils/BeatTheme';
+import { BeatFmt } from '../utils/BeatFormat';
+import { BeatNotification } from '../model/BeatModels';
+import { BeatAuthApi } from '../api/BeatAuthApi';
+import { BeatSync } from '../service/BeatSync';
+import { BeatSessionVerify } from '../service/BeatSessionVerify';
+import { BeatTimerSync } from '../service/BeatTimerSync';
+import { BeatMigration } from '../service/BeatMigration';
+import { TimerTab } from './TimerTab';
+import { CalendarTab } from './CalendarTab';
+import { StatsTab } from './StatsTab';
+import { ToolsTab } from './ToolsTab';
+import { MineTab } from './MineTab';
+
+const GUIDE_STEPS: string[] = [
+  '第一步：在「计时」页开始计时，支持暂停、分段计时与结束结算，也可手动补录。',
+  '第二步：在「日历」页查看排班与节假日，编辑/复制/删除工时记录。',
+  '第三步：「统计」页查看收入与存钱目标，「工具」箱提供加班费等 5 个实用计算器。'
+];
+
+const DOMAIN = 0x0000;
+const TAG = 'beat';
+
+@Entry
+@Component
+struct Index {
+  @State inited: boolean = false;
+  @State tabIdx: number = 0;
+  @State motivText: string = '';
+  @State motivShow: boolean = false;
+  @State welcomeShow: boolean = false;
+  @State welcomeQuote: string = '';
+  @State guideStep: number = 0;
+  @State notifShow: boolean = false;
+  @State notifList: BeatNotification[] = [];
+  @State unread: number = 0;
+  @State logged: boolean = false;
+  @State accountNickname: string = '';
+  @State loadedTabs: boolean[] = [true, false, false, false, false];
+  @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
+  @StorageLink('beatSafeTop') safeTop: number = 0;
+  @StorageLink('beatSafeBottom') safeBottom: number = 0;
+  /** 提醒通知点击拉起（TMR-024/025）：点击后立即校验会话状态 */
+  @StorageLink('beatReminderClick') @Watch('onReminderClick') reminderClick: number = 0;
+  /** 深色生效值：翻转时通过 if/else 分支重建主题化区域，重新读取 BeatTheme 调色板 */
+  @StorageLink('beatDark') darkTheme: boolean = false;
+  private reminderClickHandled: number = 0;
+
+  private tabsController: TabsController = new TabsController();
+  private store: BeatStore = BeatStore.getInstance();
+
+  aboutToAppear(): void {
+    this.setupDarkListener();
+    this.init();
+  }
+
+  /** 监听系统深浅色变化，全量刷新界面与系统栏（应用内强制开优先于系统）。
+   * 真机日志证实（Mate 80 / HarmonyOS 6）：运行期 mediaquery prefers-color-scheme 的
+   * change 回调返回滞后旧值（窗口级配置不随系统刷新），曾把 onConfigurationUpdate
+   * 已正确应用的深色回退成浅色；而 EntryAbility.onConfigurationUpdate 两次取值均正确。
+   * 故：初始值优先取 EntryAbility 以 Ability 级 config 预写的 beatSysDark
+   * （卸载重装后系统已深色时，窗口级 mediaquery 初值为滞后浅色，不可信）；
+   * 未预写时回退 mediaquery（窗口刚创建时正确）；
+   * 运行期唯一驱动为 onConfigurationUpdate（同步更新 beatSysDark），不再订阅 change。 */
+  private setupDarkListener(): void {
+    let sysDark: boolean | undefined = AppStorage.get<boolean>('beatSysDark');
+    if (sysDark === undefined) {
+      sysDark = this.getUIContext().getMediaQuery()
+        .matchMediaSync('(prefers-color-scheme: dark)').matches;
+      hilog.info(DOMAIN, TAG, 'launch sysDark=%{public}s (mediaquery)', String(sysDark));
+    } else {
+      hilog.info(DOMAIN, TAG, 'launch sysDark=%{public}s (ability config)', String(sysDark));
+    }
+    AppStorage.setOrCreate('beatSysDark', sysDark);
+    this.applyTheme(sysDark);
+  }
+
+  /** 生效深色 = 跟随系统开时取系统深浅色（beatSysDark），否则取应用内深色模式开关。
+   * 生效值未变化时跳过（避免无谓全量重渲染） */
+  private applyTheme(sysDark: boolean): void {
+    const s = this.store.settings;
+    const dark: boolean = s.followSystemDark ? sysDark : s.darkMode;
+    if (BeatTheme.isDark() === dark) {
+      return;
+    }
+    BeatTheme.applyDark(dark);
+    this.store.bumpVersion();
+    this.updateSystemBar(dark);
+  }
+
+  /** 沉浸式系统栏：内容全屏延伸，状态栏/导航条透明，内容色随深浅色切换 */
+  private updateSystemBar(dark: boolean): void {
+    window.getLastWindow(getContext(this)).then((win: window.Window) => {
+      win.setWindowSystemBarProperties({
+        statusBarColor: '#00000000',
+        statusBarContentColor: dark ? '#FFFFFF' : '#1F2329',
+        navigationBarColor: '#00000000',
+        navigationBarContentColor: dark ? '#FFFFFF' : '#1F2329'
+      });
+    }).catch(() => {
+    });
+  }
+
+  private async init(): Promise<void> {
+    await BeatStore.init(getContext(this));
+    await BeatHoliday.init(getContext(this));
+    // 恢复持久化主题：应用内强制深色优先，否则跟随系统（设置已在 init 中加载）
+    const sd: boolean | undefined = AppStorage.get<boolean>('beatSysDark');
+    this.applyTheme(sd === true);
+    this.onVersionChange();
+    // 隐私同意由应用市场隐私托管承担，直接进入启动流程（欢迎页 / 引导 / 静默登录）
+    await this.postPrivacyInit();
+    this.inited = true;
+    this.handleReminderClick();
+  }
+
+  /** 提醒通知点击后的会话校验（TMR-024/025） */
+  onReminderClick(): void {
+    this.handleReminderClick();
+  }
+
+  private async handleReminderClick(): Promise<void> {
+    if (this.reminderClick <= this.reminderClickHandled) {
+      return;
+    }
+    this.reminderClickHandled = this.reminderClick;
+    const ended: boolean = await BeatSessionVerify.verifyEndedElsewhere();
+    if (ended) {
+      // 通知 TimerTab 停止本地计时界面
+      const n: number | undefined = AppStorage.get<number>('beatSessionEnded');
+      AppStorage.setOrCreate('beatSessionEnded', (n === undefined ? 0 : n) + 1);
+      this.toast('该计时已在其他设备结束');
+      this.onVersionChange();
+    }
+  }
+
+  /** 启动流程（欢迎页仅首次启动显示 / 引导） */
+  private async postPrivacyInit(): Promise<void> {
+    this.welcomeQuote = BeatMotiv.randItem(BeatMotiv.WELCOME_QUOTES);
+    if (!this.store.welcomed) {
+      this.welcomeShow = true;
+      await this.store.setWelcomed(true);
+    }
+    if (!this.store.onboarded) {
+      this.guideStep = 1;
+      await this.store.setOnboarded(true);
+    }
+    // AUTH-005/007：启动静默登录（Refresh Token 续期恢复登录态）
+    const restored: boolean = await BeatAuthApi.restoreOnLaunch();
+    if (restored) {
+      this.onVersionChange();
+    }
+    // 云同步：注册入队回调并触发一轮推送（未登录/未同意时循环自然退出）
+    BeatSync.init();
+    BeatSync.scheduleNow();
+    // 计时待补报队列：启动时补报一次（未登录/未同意/无待补报时循环自然退出）
+    BeatTimerSync.flush(null).catch((e: object) => {
+      hilog.error(DOMAIN, TAG, 'timer op replay failed: %{public}s', JSON.stringify(e));
+    });
+    // 游客数据迁移：启动时静默恢复未完成的迁移任务（MIG-011，未登录/无状态时自然跳过）
+    BeatMigration.resumeSilently();
+  }
+
+  onVersionChange(): void {
+    const list: BeatNotification[] = [];
+    this.store.notifications.forEach((n: BeatNotification) => {
+      list.push(n);
+    });
+    // 通知中心：最新通知排在最顶端，依次往下
+    list.sort((a: BeatNotification, b: BeatNotification): number => {
+      if (b.time !== a.time) {
+        return b.time - a.time;
+      }
+      return b.id - a.id;
+    });
+    this.notifList = list;
+    this.unread = this.store.unreadCount();
+    this.logged = this.store.isLogged();
+    const acc = this.store.account;
+    if (acc !== null) {
+      this.accountNickname = acc.nickname;
+    } else {
+      this.accountNickname = '';
+    }
+  }
+
+  /** 系统级 Toast：渲染在系统窗口层，永远位于 Sheet/弹窗之上 */
+  private toast(msg: string): void {
+    this.getUIContext().getPromptAction().showToast({
+      message: msg,
+      duration: 2200,
+      bottom: this.safeBottom + 92
+    });
+  }
+
+  private async showMotivation(): Promise<void> {
+    if (!this.store.settings.motivation) {
+      return;
+    }
+    const q: string = await BeatMotiv.pickMotiv(this.store.settings);
+    if (q.length > 0) {
+      this.motivText = q;
+      this.motivShow = true;
+    }
+  }
+
+  private async markAllRead(): Promise<void> {
+    await this.store.markAllNotificationsRead();
+    this.onVersionChange();
+    this.toast('已全部标记为已读');
+  }
+
+  private fmtNotifTime(t: number): string {
+    const d: Date = new Date(t);
+    return BeatFmt.fmtYmd(d) + ' ' + BeatFmt.fmtClock(t);
+  }
+
+  @Builder
+  navCell(icon: string, label: string, idx: number) {
+    Column({ space: 2 }) {
+      Text(icon)
+        .fontSize(20)
+        .lineHeight(22)
+      Text(label)
+        .fontSize(11)
+        .fontColor(this.tabIdx === idx ? BeatTheme.PRIMARY : BeatTheme.TEXT2)
+        .fontWeight(this.tabIdx === idx ? FontWeight.Medium : FontWeight.Normal)
+    }
+    .justifyContent(FlexAlign.Center)
+    .layoutWeight(1)
+    .height(46)
+    .borderRadius(23)
+    .backgroundColor(this.tabIdx === idx ? BeatTheme.PRIMARY_SOFT : Color.Transparent)
+    .margin({ top: 7, bottom: 7 })
+    .onClick(() => {
+      this.loadedTabs[idx] = true;
+      this.tabIdx = idx;
+      this.tabsController.changeIndex(idx);
+    })
+  }
+
+  @Builder
+  welcomeBuilder() {
+    Column({ space: 16 }) {
+      Blank()
+      Text('💰')
+        .fontSize(64)
+      Text('bate计薪')
+        .fontSize(30)
+        .fontWeight(FontWeight.Bold)
+        .fontColor('#FFFFFF')
+      Text('计时 · 计薪 · 目标，每一分钟都算数')
+        .fontSize(14)
+        .fontColor('rgba(255,255,255,0.85)')
+      Text('“' + this.welcomeQuote + '”')
+        .fontSize(15)
+        .fontColor('#FFFFFF')
+        .padding({ left: 32, right: 32 })
+        .textAlign(TextAlign.Center)
+      Blank()
+      Column({ space: 12 }) {
+        Button('开始使用')
+          .width('70%')
+          .height(48)
+          .fontSize(16)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.PRIMARY)
+          .backgroundColor('#FFFFFF')
+          .borderRadius(24)
+          .onClick(() => {
+            this.welcomeShow = false;
+          })
+        Text('游客模式 · 数据仅保存在本机')
+          .fontSize(12)
+          .fontColor('rgba(255,255,255,0.7)')
+      }
+      .padding({ bottom: this.safeBottom + 20 })
+    }
+    .width('100%')
+    .height('100%')
+    .linearGradient({
+      angle: 135,
+      colors: [['#4F6EF7', 0], ['#7C5CF5', 1]]
+    })
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  notifBuilder() {
+    Column({ space: 12 }) {
+      Row() {
+        Text('通知中心')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+        Blank()
+        if (this.unread > 0) {
+          Button('全部已读')
+            .fontSize(13)
+            .height(30)
+            .padding({ left: 12, right: 12 })
+            .fontColor(BeatTheme.PRIMARY)
+            .backgroundColor(BeatTheme.PRIMARY_SOFT)
+            .borderRadius(15)
+            .margin({ right: 36 })
+            .onClick(() => {
+              this.markAllRead();
+            })
+        }
+      }
+      .width('100%')
+
+      if (this.notifList.length === 0) {
+        Column({ space: 8 }) {
+          Text('🔔')
+            .fontSize(36)
+          Text('暂无通知')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+        }
+        .width('100%')
+        .padding({ top: 40, bottom: 40 })
+      } else {
+        Scroll() {
+          Column({ space: 10 }) {
+            ForEach(this.notifList, (n: BeatNotification) => {
+              Row({ space: 10 }) {
+                Column({ space: 3 }) {
+                  Row({ space: 6 }) {
+                    if (!n.read) {
+                      Circle()
+                        .width(7)
+                        .height(7)
+                        .backgroundColor(BeatTheme.RED)
+                        .margin({ top: 6 })
+                    }
+                    Text(n.title)
+                      .fontSize(14)
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(BeatTheme.TEXT)
+                    Blank()
+                    Text(this.fmtNotifTime(n.time))
+                      .fontSize(11)
+                      .fontColor(BeatTheme.TEXT2)
+                  }
+                  .width('100%')
+                  Text(n.body)
+                    .fontSize(13)
+                    .fontColor(BeatTheme.TEXT2)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+              }
+              .width('100%')
+              .padding(12)
+              .backgroundColor(BeatTheme.BG)
+              .borderRadius(12)
+            }, (n: BeatNotification) => n.id.toString() + '-' + (n.read ? '1' : '0'))
+          }
+          .width('100%')
+        }
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 20, right: 20, top: 16, bottom: 24 })
+    .backgroundColor(BeatTheme.CARD)
+  }
+
+  /** 顶部栏（沉浸式：避开状态栏安全区）；深色翻转时经 if/else 分支重建刷新配色 */
+  @Builder
+  topBar() {
+    Row({ space: 14 }) {
+      Column({ space: 1 }) {
+      Text('Beat计薪')
+          .fontSize(19)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+        Text(this.logged ? '已登录 · ' + this.accountNickname : '游客模式 · 本地记录')
+          .fontSize(11)
+          .fontColor(BeatTheme.TEXT2)
+      }
+      .alignItems(HorizontalAlign.Start)
+      Blank()
+      Badge({
+        count: this.unread,
+        maxCount: 99,
+        position: BadgePosition.RightTop,
+        style: { badgeSize: 14, badgeColor: BeatTheme.RED, color: '#FFFFFF' }
+      }) {
+        Text('🔔')
+          .fontSize(22)
+          .onClick(() => {
+            this.onVersionChange();
+            this.notifShow = true;
+          })
+      }
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: this.safeTop + 10, bottom: 8 })
+  }
+
+  /** 液态玻璃浮动底部导航；深色翻转时经 if/else 分支重建刷新配色 */
+  @Builder
+  navBar() {
+    Row() {
+      this.navCell('⏱️', '计时', 0)
+      this.navCell('📅', '日历', 1)
+      this.navCell('📊', '统计', 2)
+      this.navCell('🧮', '工具', 3)
+      this.navCell('👤', '我的', 4)
+    }
+    .margin({ left: 14, right: 14, bottom: this.safeBottom + 10 })
+    .height(60)
+    .borderRadius(32)
+    .backgroundEffect({
+      radius: 40,
+      saturation: 1.7,
+      brightness: 1.2,
+      color: BeatTheme.GLASS_BG
+    })
+    .border({ width: 1, color: BeatTheme.GLASS_BORDER })
+    .shadow({ radius: 16, color: BeatTheme.GLASS_SHADOW, offsetY: 4 })
+  }
+
+  build() {
+    Stack() {
+      // ===== 主内容（全高，延伸到导航条后面，实现玻璃模糊） =====
+      Column() {
+        // 顶部栏（沉浸式：避开状态栏安全区）
+        if (this.darkTheme) {
+          this.topBar()
+        } else {
+          this.topBar()
+        }
+
+        if (this.inited) {
+          Tabs({ barPosition: BarPosition.End, controller: this.tabsController }) {
+            TabContent() {
+              if (this.loadedTabs[0]) {
+                TimerTab({
+                  onToast: (msg: string) => {
+                    this.toast(msg);
+                  },
+                  onMotivation: () => {
+                    this.showMotivation();
+                  }
+                })
+              }
+            }
+            TabContent() {
+              if (this.loadedTabs[1]) {
+                CalendarTab({
+                  onToast: (msg: string) => {
+                    this.toast(msg);
+                  }
+                })
+              }
+            }
+            TabContent() {
+              if (this.loadedTabs[2]) {
+                StatsTab({
+                  onToast: (msg: string) => {
+                    this.toast(msg);
+                  }
+                })
+              }
+            }
+            TabContent() {
+              if (this.loadedTabs[3]) {
+                ToolsTab({
+                  onToast: (msg: string) => {
+                    this.toast(msg);
+                  }
+                })
+              }
+            }
+            TabContent() {
+              if (this.loadedTabs[4]) {
+                MineTab({
+                  onToast: (msg: string) => {
+                    this.toast(msg);
+                  }
+                })
+              }
+            }
+          }
+          .barHeight(0)
+          .scrollable(false)
+          .layoutWeight(1)
+          .onChange((index: number) => {
+            this.tabIdx = index;
+            this.loadedTabs[index] = true;
+          })
+        } else {
+          Column() {
+            LoadingProgress()
+              .width(36)
+              .height(36)
+              .color(BeatTheme.PRIMARY)
+          }
+          .width('100%')
+          .layoutWeight(1)
+          .justifyContent(FlexAlign.Center)
+        }
+      }
+      .width('100%')
+      .height('100%')
+
+      // ===== 液态玻璃浮动底部导航（沉浸式：避开手势条安全区） =====
+      if (this.darkTheme) {
+        this.navBar()
+      } else {
+        this.navBar()
+      }
+
+      // Toast 已改为系统级提示（getPromptAction().showToast），位于弹窗/Sheet 之上
+
+      // 激励词弹层
+      if (this.motivShow) {
+        Column() {
+          Column({ space: 14 }) {
+            Text('✨')
+              .fontSize(34)
+            Text(this.motivText)
+              .fontSize(16)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(BeatTheme.TEXT)
+              .textAlign(TextAlign.Center)
+            Button('继续加油')
+              .width('60%')
+              .height(38)
+              .fontSize(14)
+              .fontColor('#FFFFFF')
+              .backgroundColor(BeatTheme.PRIMARY)
+              .borderRadius(19)
+              .onClick(() => {
+                this.motivShow = false;
+              })
+          }
+          .width('72%')
+          .padding({ left: 22, right: 22, top: 26, bottom: 24 })
+          .backgroundColor(BeatTheme.CARD)
+          .borderRadius(20)
+          .alignItems(HorizontalAlign.Center)
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor('rgba(0,0,0,0.35)')
+        .onClick(() => {
+          this.motivShow = false;
+        })
+      }
+
+      // 新手引导
+      if (this.guideStep > 0) {
+        Column() {
+          Column({ space: 16 }) {
+            Text('欢迎使用 · ' + this.guideStep + '/3')
+              .fontSize(13)
+              .fontColor(BeatTheme.PRIMARY)
+            Text(GUIDE_STEPS[this.guideStep - 1])
+              .fontSize(15)
+              .fontColor(BeatTheme.TEXT)
+              .textAlign(TextAlign.Center)
+            Button(this.guideStep >= 3 ? '开始使用' : '下一步')
+              .width('70%')
+              .height(40)
+              .fontSize(14)
+              .fontColor('#FFFFFF')
+              .backgroundColor(BeatTheme.PRIMARY)
+              .borderRadius(20)
+              .onClick(() => {
+                if (this.guideStep >= 3) {
+                  this.guideStep = 0;
+                } else {
+                  this.guideStep++;
+                }
+              })
+          }
+          .width('78%')
+          .padding({ left: 22, right: 22, top: 28, bottom: 26 })
+          .backgroundColor(BeatTheme.CARD)
+          .borderRadius(20)
+          .alignItems(HorizontalAlign.Center)
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .alignItems(HorizontalAlign.Center)
+        .backgroundColor('rgba(0,0,0,0.35)')
+        .onClick(() => {
+          this.guideStep = 0;
+        })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .alignContent(Alignment.Bottom)
+    .backgroundColor(this.darkTheme ? BeatTheme.BG : BeatTheme.BG)
+    .bindContentCover($$this.welcomeShow, this.welcomeBuilder(), {
+      modalTransition: ModalTransition.DEFAULT
+    })
+    .bindSheet($$this.notifShow, this.notifBuilder(), {
+      detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+      dragBar: true,
+      showClose: true,
+      backgroundColor: this.darkTheme ? BeatTheme.CARD : BeatTheme.CARD
+    })
+  }
+}

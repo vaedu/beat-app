@@ -1,0 +1,824 @@
+/**
+ * 账号页（华为账号标准登录，AUTH-001/009/011/012）：
+ * - 登录：拉起华为账号授权（Account Kit 授权码）→ 后端换取 Token（API-AUTH-01）
+ * - 登录成功后检测本机游客数据并引导迁移（MIG-001）
+ * - 云同步：单独同意弹窗（PRV-004）→ PUT /sync/consent 开启（PRV-009/010），
+ *   开启后新建/编辑的工时记录自动进入待同步队列并 Push（API-SYNC-01）
+ * - 同步状态/对账（API-SYNC-03）：展示云端各类数据数量、最近上传/下载时间、活动计时会话
+ * - 关闭并清除云端数据（API-SYNC-06，PRV-012）：二次确认 → 撤回同意 + 物理删除云端业务数据
+ * - 退出登录（API-AUTH-03 本机 Token 吊销）/ 注销账号（API-AUTH-06，二次确认 + 7 天冷静期）
+ * - 取消授权/暂不登录保持游客可用（AUTH-012）
+ */
+import { common, bundleManager } from '@kit.AbilityKit';
+import { BeatStore } from '../data/BeatStore';
+import { BeatFmt } from '../utils/BeatFormat';
+import { BeatTheme, PRIVACY_URL } from '../utils/BeatTheme';
+import { BeatHuaweiAuth } from '../api/BeatHuaweiAuth';
+import { BeatAuthApi } from '../api/BeatAuthApi';
+import { BeatApiError, BeatApiErrMsg, BeatLocalErr } from '../api/BeatHttp';
+import { BeatSyncApi } from '../api/BeatSyncApi';
+import { BeatSync } from '../service/BeatSync';
+import { BeatMigration } from '../service/BeatMigration';
+import { BeatMigrationState } from '../model/BeatModels';
+import { CloudDataDebugSheet } from './CloudDataDebugSheet';
+import {
+  BeatSyncConsent, BeatLoginData, BeatSyncStatus,
+  BeatSyncClearData, BeatSyncEntityCounts
+} from '../api/BeatApiModels';
+
+/** 云端数据查询调试入口总开关：自测完成，置 false 隐藏入口（调试页代码保留备用） */
+const SHOW_CLOUD_DEBUG: boolean = false;
+
+/**
+ * 云同步单独同意弹窗（PRV-004，区别于登录同意）：
+ * AlertDialog 的 message 为纯文本，无法内嵌可点击链接，
+ * 故用 @CustomDialog + MutableStyledString（GestureStyle 富文本）实现，
+ * 正文中《隐私政策》可点击跳转应用隐私政策（1.2 条款）。
+ */
+@CustomDialog
+struct ConsentPolicyDialog {
+  controller?: CustomDialogController;
+  openPrivacy: () => void = () => {};
+  onAgree: () => void = () => {};
+
+  private static readonly MSG: string = '开启后，您的工时记录、计薪设置、薪资台账等数据将上传至服务器，' +
+    '用于备份和多设备同步。其中工资、收入属于个人敏感信息，' +
+    '具体收集范围及处理方式详见《隐私政策》1.2 条款。';
+  private static readonly LINK_TEXT: string = '《隐私政策》';
+
+  private linkStart: number = ConsentPolicyDialog.MSG.indexOf(ConsentPolicyDialog.LINK_TEXT);
+  private linkLen: number = ConsentPolicyDialog.LINK_TEXT.length;
+  private textController: TextController = new TextController();
+  private styledMsg: MutableStyledString = new MutableStyledString(ConsentPolicyDialog.MSG, [
+    {
+      start: this.linkStart,
+      length: this.linkLen,
+      styledKey: StyledStringKey.FONT,
+      styledValue: new TextStyle({ fontColor: BeatTheme.PRIMARY })
+    },
+    {
+      start: this.linkStart,
+      length: this.linkLen,
+      styledKey: StyledStringKey.DECORATION,
+      styledValue: new DecorationStyle({
+        type: TextDecorationType.Underline,
+        color: BeatTheme.PRIMARY
+      })
+    },
+    {
+      start: this.linkStart,
+      length: this.linkLen,
+      styledKey: StyledStringKey.GESTURE,
+      styledValue: new GestureStyle({
+        onClick: (): void => {
+          this.openPrivacy();
+        }
+      })
+    }
+  ]);
+
+  build() {
+    Column({ space: 16 }) {
+      Text('开启云同步')
+        .fontSize(18)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(BeatTheme.TEXT)
+        .alignSelf(ItemAlign.Start)
+      Text(undefined, { controller: this.textController })
+        .fontSize(14)
+        .fontColor(BeatTheme.TEXT2)
+        .lineHeight(22)
+        .onAppear(() => {
+          this.textController.setStyledString(this.styledMsg);
+        })
+      Row({ space: 12 }) {
+        Button('暂不开启')
+          .layoutWeight(1)
+          .height(40)
+          .fontSize(14)
+          .fontColor(BeatTheme.TEXT)
+          .backgroundColor(BeatTheme.BG)
+          .borderRadius(20)
+          .onClick(() => {
+            this.controller?.close();
+          })
+        Button('同意并开启')
+          .layoutWeight(1)
+          .height(40)
+          .fontSize(14)
+          .fontColor('#FFFFFF')
+          .backgroundColor(BeatTheme.PRIMARY)
+          .borderRadius(20)
+          .onClick(() => {
+            this.controller?.close();
+            this.onAgree();
+          })
+      }
+      .width('100%')
+      .margin({ top: 4 })
+    }
+    .width('100%')
+    .padding(24)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+  }
+}
+
+@Component
+export struct AccountSheet {
+  onToast: (msg: string) => void = (msg: string) => {};
+  onStateChanged: () => void = () => {};
+  onClose: () => void = () => {};
+
+  @State logged: boolean = false;
+  @State busy: boolean = false;
+  @State accNickname: string = '';
+  @State accAvatar: string = '🙂';
+  @State accAvatarUrl: string = '';
+  @State accCreated: string = '';
+  @State syncOn: boolean = false;
+  @State syncPending: number = 0;
+  @State syncFailed: number = 0;
+  /** 数据迁移行状态文案（打开/迁移后刷新） */
+  @State migLabel: string = '本地数据可迁移';
+  /** 调试签名包（appProvisionType=debug）才显示云端数据查询调试入口 */
+  @State debugMode: boolean = false;
+  @State cloudDbgShow: boolean = false;
+
+  private store: BeatStore = BeatStore.getInstance();
+
+  /** 云同步同意弹窗依赖的当前政策版本（弹窗确认时使用，TMR 期间由 showConsentDialog 更新） */
+  private consentPolicyVersion: string = '';
+  private consentDlg: CustomDialogController = new CustomDialogController({
+    builder: ConsentPolicyDialog({
+      openPrivacy: (): void => {
+        const ctx = getContext(this) as common.UIAbilityContext;
+        ctx.openLink(PRIVACY_URL, { appLinkingOnly: false }).catch(() => {
+          this.onToast('打开链接失败');
+        });
+      },
+      onAgree: (): void => {
+        this.doConsent(this.consentPolicyVersion);
+      }
+    }),
+    autoCancel: true,
+    customStyle: true
+  });
+
+  aboutToAppear(): void {
+    this.sync();
+    this.refreshConsent();
+    this.refreshMigLabel();
+    this.checkDebugMode();
+  }
+
+  /** 调试签名证书判定（appProvisionType=debug）：release 包不显示调试入口 */
+  private async checkDebugMode(): Promise<void> {
+    if (!SHOW_CLOUD_DEBUG) {
+      this.debugMode = false;
+      return;
+    }
+    try {
+      const info: bundleManager.BundleInfo = await bundleManager.getBundleInfoForSelf(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
+      this.debugMode = info.appInfo !== undefined && info.appInfo !== null &&
+        info.appInfo.appProvisionType === 'debug';
+    } catch (e) {
+      this.debugMode = false;
+    }
+  }
+
+  private sync(): void {
+    const acc = this.store.account;
+    this.logged = acc !== null;
+    if (acc !== null) {
+      this.accNickname = acc.nickname;
+      this.accAvatar = acc.avatar;
+      this.accAvatarUrl = acc.avatarUrl;
+      this.accCreated = BeatFmt.fmtYmd(new Date(acc.createdAt));
+    }
+    this.syncOn = this.store.syncConsented;
+    this.refreshSyncStats();
+  }
+
+  private async refreshSyncStats(): Promise<void> {
+    const stats = await this.store.syncQueueCounts();
+    this.syncPending = stats.pending;
+    this.syncFailed = stats.rejected + stats.failed + stats.conflict;
+  }
+
+  /** 打开时刷新云同步同意状态（API-SYNC-04，他端撤回/政策升级时同步本地标志） */
+  private async refreshConsent(): Promise<void> {
+    if (!this.store.isLogged()) {
+      return;
+    }
+    try {
+      const c: BeatSyncConsent = await BeatSyncApi.getConsent();
+      await this.store.setSyncConsented(c.consented, c.consented ? c.currentPolicyVersion : '');
+      this.syncOn = this.store.syncConsented;
+      this.refreshSyncStats();
+    } catch (e) {
+      // 网络失败保持本地缓存状态
+    }
+  }
+
+  /** 开启云同步入口：未同意时先展示单独同意弹窗（PRV-004/009），已同意则直接同步 */
+  private openConsent(): void {
+    if (this.busy) {
+      return;
+    }
+    if (this.syncOn) {
+      this.doSyncNow();
+      return;
+    }
+    this.busy = true;
+    BeatSyncApi.getConsent().then((c: BeatSyncConsent) => {
+      this.busy = false;
+      this.showConsentDialog(c.currentPolicyVersion);
+    }).catch((e: object) => {
+      this.busy = false;
+      this.fail(e);
+    });
+  }
+
+  /** 云同步单独同意弹窗（区别于登录同意，PRV-004）：《隐私政策》1.2 条款可点击跳转 */
+  private showConsentDialog(policyVersion: string): void {
+    this.consentPolicyVersion = policyVersion;
+    this.consentDlg.open();
+  }
+
+  /** 同意云同步：PUT /sync/consent（API-SYNC-03，PRV-010），成功后先初次上传（补录）历史数据再推送 */
+  private async doConsent(policyVersion: string): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      await BeatSyncApi.putConsent(true, policyVersion);
+      await this.store.setSyncConsented(true, policyVersion);
+      this.syncOn = true;
+      this.store.pushNotification('云同步已开启',
+        '新建的工时记录将自动同步到云端（政策版本 ' + policyVersion + '）。');
+      // 初次上传（补录）：本地历史工时记录与设置生成变更入队（每个开启周期仅一次）
+      await BeatSync.backfillOnce();
+      this.refreshSyncStats();
+      BeatSync.scheduleNow();
+      this.onToast('云同步已开启');
+    } catch (e) {
+      this.fail(e);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** 手动触发一轮同步并提示结果（API-SYNC-01） */
+  private async doSyncNow(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      const msg: string = await BeatSync.syncNow();
+      this.onToast(msg);
+      this.refreshSyncStats();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** 手动"重试失败项"：被拒/网络失败/冲突条目按本地最新内容重新生成并重推 */
+  private async doRetryFailed(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      const msg: string = await BeatSync.retryFailedManual();
+      this.onToast(msg);
+      this.refreshSyncStats();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** 同步状态时间展示（null / 0 显示"暂无"） */
+  private fmtSyncTime(ts: number | null): string {
+    if (ts === null || ts <= 0) {
+      return '暂无';
+    }
+    return BeatFmt.fmtYmd(new Date(ts)) + ' ' + BeatFmt.fmtClock(ts);
+  }
+
+  /** 查询同步状态/对账（API-SYNC-03，SYNC-013）：云端数据量 + 最近上传/下载 + 活动计时会话 */
+  private async doSyncStatus(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      const s: BeatSyncStatus = await BeatSyncApi.getStatus();
+      let msg: string = '云端数据：暂无统计';
+      const cnt: BeatSyncEntityCounts | null = s.entityCounts;
+      if (cnt !== null) {
+        msg = '云端数据：工时记录 ' + cnt.workRecords + ' 条（分段 ' + cnt.segments +
+          '）、目标 ' + cnt.goals + '、排班 ' + cnt.schedules +
+          '、薪资台账 ' + cnt.payrolls + '、通知 ' + cnt.notifications;
+      }
+      msg += '\n最近上传：' + this.fmtSyncTime(s.lastPushAt);
+      msg += '\n最近下载：' + this.fmtSyncTime(s.lastPullAt);
+      msg += '\n活动计时会话：' + (s.hasActiveTimer ? '有（可能在其他设备计时中）' : '无');
+      AlertDialog.show({
+        title: '同步状态',
+        message: msg,
+        primaryButton: {
+          value: '知道了',
+          action: () => {
+          }
+        },
+        cancel: () => {
+        }
+      });
+    } catch (e) {
+      this.fail(e);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** 关闭并清除云端数据二次确认（PRV-012：说明不可恢复、不影响本机数据） */
+  private confirmClearCloud(): void {
+    AlertDialog.show({
+      title: '关闭并清除云端数据',
+      message: '将关闭云同步并删除云端全部业务数据（工时记录、设置、计时会话等），删除后不可恢复，本机数据不受影响。确定清除吗？',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '确认清除',
+        fontColor: BeatTheme.RED,
+        action: () => {
+          this.doClearCloud();
+        }
+      }
+    });
+  }
+
+  /** 清除云端数据（API-SYNC-06：撤回同意 + 物理删除；其他设备下次收到 20009 转本地模式） */
+  private async doClearCloud(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      const r: BeatSyncClearData = await BeatSyncApi.clearData();
+      await this.store.setSyncConsented(false, '');
+      // 云端已清空：重置本地同步状态（队列/实体版本/游标），
+      // 重新开启云同步后初次上传（补录）会把本地数据重新入队全量上传
+      await this.store.syncResetLocalState();
+      this.syncOn = false;
+      this.refreshSyncStats();
+      let detail: string = '云端业务数据已全部删除';
+      const d: BeatSyncEntityCounts | null = r.deleted;
+      if (d !== null && d.workRecords > 0) {
+        detail = '已删除云端工时记录 ' + d.workRecords + ' 条、设置 ' + d.settings + ' 项等';
+      }
+      this.store.pushNotification('云端数据已清除', detail + '，云同步已关闭，本机数据不受影响。');
+      this.onToast('云端数据已清除');
+    } catch (e) {
+      this.fail(e);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private fail(e: object): void {
+    const err: BeatApiError = e as BeatApiError;
+    this.onToast(BeatApiErrMsg.of(err));
+  }
+
+  /** 华为账号登录：授权码 → 后端换 Token → 本地落地（AUTH-001） */
+  private async doLogin(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      const code: string = await BeatHuaweiAuth.fetchAuthorizationCode(ctx, true);
+      const data: BeatLoginData = await BeatAuthApi.login('INTERACTIVE', code);
+      await BeatAuthApi.applyLogin(data);
+      const nickname: string = this.store.account !== null
+        ? this.store.account.nickname : '华为用户';
+      await this.store.pushNotification('登录成功', '欢迎，' + nickname +
+        '！可在下方开启云同步，同步新建的工时记录。');
+      this.sync();
+      this.onStateChanged();
+      this.onToast('登录成功');
+      // 已同意云同步的老用户登录后立即拉取云端数据（文档 2.4：登录后直接 Pull）
+      if (this.store.syncConsented) {
+        BeatSync.scheduleNow();
+      }
+      // MIG-001/003：已同意云同步且本机存在游客数据时引导迁移
+      if (this.store.syncConsented && this.store.hasLocalData()) {
+        this.showMigrate();
+      }
+      this.refreshMigLabel();
+    } catch (e) {
+      const err: BeatApiError = e as BeatApiError;
+      if (err.code !== BeatLocalErr.USER_CANCEL) {
+        this.fail(e);
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** 迁移游客数据二次确认（MIG-002：说明内容与去向） */
+  private showMigrate(): void {
+    AlertDialog.show({
+      title: '迁移游客数据',
+      message: '检测到本机有' + this.store.localDataSummary() +
+        '。将创建迁移任务把游客数据上传到当前账号云端，原数据在本机保留。是否开始迁移？',
+      primaryButton: {
+        value: '暂不迁移',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '开始迁移',
+        fontColor: BeatTheme.PRIMARY,
+        action: () => {
+          this.doMigrate();
+        }
+      }
+    });
+  }
+
+  /** 发起/继续游客数据迁移（API-MIG-01/03，创建或恢复迁移任务） */
+  private async doMigrate(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      const msg: string = await BeatMigration.startMigration();
+      this.onToast(msg);
+    } finally {
+      this.refreshMigLabel();
+      this.busy = false;
+    }
+  }
+
+  /** 数据迁移行状态文案（本机无数据 / 待创建 / 迁移中 / 已完成 / 失败） */
+  private async refreshMigLabel(): Promise<void> {
+    if (!this.store.isLogged()) {
+      this.migLabel = '本地数据可迁移';
+      return;
+    }
+    if (!this.store.hasLocalData()) {
+      this.migLabel = '本机无游客数据';
+      return;
+    }
+    try {
+      const st: BeatMigrationState | null = await this.store.loadMigrationState();
+      if (st === null) {
+        this.migLabel = '待创建迁移任务';
+      } else if (st.status === 'COMPLETED') {
+        this.migLabel = '迁移已完成';
+      } else if (st.status === 'UPLOADING') {
+        this.migLabel = '迁移进行中';
+      } else if (st.status === 'FAILED') {
+        this.migLabel = '迁移失败，点击重试';
+      } else if (st.status === 'CREATED') {
+        this.migLabel = '等待上传数据';
+      } else {
+        this.migLabel = '迁移未完成，点击继续';
+      }
+    } catch (e) {
+      this.migLabel = '本地数据可迁移';
+    }
+  }
+
+  private confirmLogout(): void {
+    AlertDialog.show({
+      title: '退出登录',
+      message: '退出后将回到游客模式，本机数据保留。',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '退出',
+        fontColor: BeatTheme.RED,
+        action: () => {
+          this.doLogout();
+        }
+      }
+    });
+  }
+
+  private async doLogout(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      await BeatAuthApi.logout();
+      this.sync();
+      this.onStateChanged();
+      this.onToast('已退出登录');
+    } catch (e) {
+      this.fail(e);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private confirmDelete(): void {
+    AlertDialog.show({
+      title: '注销账号',
+      message: '注销后账号进入 7 个自然日冷静期，期内登录可撤销注销；不晚于 15 个工作日完成数据删除。确定注销吗？',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '确认注销',
+        fontColor: BeatTheme.RED,
+        action: () => {
+          this.doDelete();
+        }
+      }
+    });
+  }
+
+  private async doDelete(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      await BeatAuthApi.deleteAccount();
+      this.sync();
+      this.onStateChanged();
+      this.onToast('注销申请已提交');
+    } catch (e) {
+      this.fail(e);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  @Builder
+  accAvatarView() {    if (this.accAvatarUrl.length > 0) {
+      Image(this.accAvatarUrl)
+        .width(56)
+        .height(56)
+        .borderRadius(28)
+        .autoResize(true)
+        .alt($r('app.media.startIcon'))
+        .margin({ top: 8 })
+    } else {
+      Text(this.accAvatar)
+        .fontSize(56)
+        .margin({ top: 8 })
+    }
+  }
+
+  /** 云端数据查询调试页（仅调试签名包可见） */
+  @Builder
+  cloudDbgBuilder() {
+    CloudDataDebugSheet({
+      onToast: (msg: string) => {
+        this.onToast(msg);
+      }
+    })
+  }
+
+  build() {
+    Scroll() {
+      Column({ space: 14 }) {
+        if (!this.logged) {
+          // ===== 未登录 =====
+          Text('💰')
+            .fontSize(44)
+            .margin({ top: 8 })
+          Text('登录 Beat计薪')
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(BeatTheme.TEXT)
+          Text('使用华为账号一键登录，安全快捷。\n登录后可获得云备份与多设备同步。')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+            .textAlign(TextAlign.Center)
+
+          Button(this.busy ? '正在登录…' : '华为账号登录')
+            .width('100%')
+            .height(46)
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(BeatTheme.PRIMARY)
+            .borderRadius(23)
+            .enabled(!this.busy)
+            .onClick(() => {
+              this.doLogin();
+            })
+
+          Text('暂不登录，继续使用游客模式')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+            .padding({ top: 6, bottom: 10 })
+            .onClick(() => {
+              this.onClose();
+            })
+        } else {
+          // ===== 已登录 =====
+          this.accAvatarView()
+          Text(this.accNickname)
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(BeatTheme.TEXT)
+          Text('注册于 ' + this.accCreated)
+            .fontSize(12)
+            .fontColor(BeatTheme.TEXT2)
+
+          Column({ space: 0 }) {
+            Row() {
+              Text('云同步')
+                .fontSize(14)
+                .fontColor(BeatTheme.TEXT)
+              Blank()
+              if (this.syncOn) {
+                if (this.syncPending > 0) {
+                  Text('待同步 ' + this.syncPending + ' 条')
+                    .fontSize(13)
+                    .fontColor(BeatTheme.TEXT2)
+                } else if (this.syncFailed > 0) {
+                  Text(this.syncFailed + ' 条失败待修正')
+                    .fontSize(13)
+                    .fontColor(BeatTheme.RED)
+                } else {
+                  Text('已开启')
+                    .fontSize(13)
+                    .fontColor(BeatTheme.TEXT2)
+                }
+              } else {
+                Text('未开启')
+                  .fontSize(13)
+                  .fontColor(BeatTheme.TEXT2)
+              }
+            }
+            .width('100%')
+            .height(44)
+            .onClick(() => {
+              this.openConsent();
+            })
+            if (this.syncOn) {
+              Divider().color(BeatTheme.BORDER)
+              Row() {
+                Text('立即同步')
+                  .fontSize(14)
+                  .fontColor(this.busy ? BeatTheme.TEXT2 : BeatTheme.TEXT)
+                Blank()
+                Text(this.busy ? '同步中…' : (this.syncPending > 0
+                  ? '待同步 ' + this.syncPending + ' 条' : '手动推送'))
+                  .fontSize(13)
+                  .fontColor(BeatTheme.TEXT2)
+              }
+              .width('100%')
+              .height(44)
+              .onClick(() => {
+                this.doSyncNow();
+              })
+              if (this.syncFailed > 0) {
+                Divider().color(BeatTheme.BORDER)
+                Row() {
+                  Text('重试失败项')
+                    .fontSize(14)
+                    .fontColor(this.busy ? BeatTheme.TEXT2 : BeatTheme.RED)
+                  Blank()
+                  Text(this.busy ? '重试中…' : this.syncFailed + ' 条失败（被拒/冲突/网络）')
+                    .fontSize(13)
+                    .fontColor(BeatTheme.TEXT2)
+                }
+                .width('100%')
+                .height(44)
+                .onClick(() => {
+                  this.doRetryFailed();
+                })
+              }
+              Divider().color(BeatTheme.BORDER)
+              Row() {
+                Text('同步状态')
+                  .fontSize(14)
+                  .fontColor(this.busy ? BeatTheme.TEXT2 : BeatTheme.TEXT)
+                Blank()
+                Text(this.busy ? '查询中…' : '云端对账')
+                  .fontSize(13)
+                  .fontColor(BeatTheme.TEXT2)
+              }
+              .width('100%')
+              .height(44)
+              .onClick(() => {
+                this.doSyncStatus();
+              })
+              Divider().color(BeatTheme.BORDER)
+              Row() {
+                Text('关闭并清除云端数据')
+                  .fontSize(14)
+                  .fontColor(this.busy ? BeatTheme.TEXT2 : BeatTheme.RED)
+                Blank()
+                Text(this.busy ? '清除中…' : '不可恢复')
+                  .fontSize(13)
+                  .fontColor(BeatTheme.TEXT2)
+              }
+              .width('100%')
+              .height(44)
+              .onClick(() => {
+                this.confirmClearCloud();
+              })
+            }
+            if (this.debugMode) {
+              Divider().color(BeatTheme.BORDER)
+              Row() {
+                Text('云端数据查询（调试）')
+                  .fontSize(14)
+                  .fontColor(this.busy ? BeatTheme.TEXT2 : BeatTheme.TEXT)
+                Blank()
+                Text('DAT-01~07')
+                  .fontSize(13)
+                  .fontColor(BeatTheme.TEXT2)
+              }
+              .width('100%')
+              .height(44)
+              .onClick(() => {
+                this.cloudDbgShow = true;
+              })
+            }
+            Divider().color(BeatTheme.BORDER)
+            Row() {
+              Text('数据迁移')
+                .fontSize(14)
+                .fontColor(this.busy ? BeatTheme.TEXT2 : BeatTheme.TEXT)
+              Blank()
+              Text(this.busy ? '迁移中…' : this.migLabel)
+                .fontSize(13)
+                .fontColor(BeatTheme.TEXT2)
+            }
+            .width('100%')
+            .height(44)
+            .onClick(() => {
+              this.doMigrate();
+            })
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14 })
+          .backgroundColor(BeatTheme.BG)
+          .borderRadius(14)
+
+          Button('退出登录')
+            .width('100%')
+            .height(44)
+            .fontSize(15)
+            .fontColor(BeatTheme.TEXT)
+            .backgroundColor(BeatTheme.BG)
+            .borderRadius(22)
+            .enabled(!this.busy)
+            .onClick(() => {
+              this.confirmLogout();
+            })
+
+          Button('注销账号')
+            .fontSize(13)
+            .height(34)
+            .fontColor(BeatTheme.RED)
+            .backgroundColor(Color.Transparent)
+            .margin({ bottom: 10 })
+            .enabled(!this.busy)
+            .onClick(() => {
+              this.confirmDelete();
+            })
+        }
+      }
+      .width('100%')
+      .padding({ left: 24, right: 24, top: 16, bottom: 28 })
+      .alignItems(HorizontalAlign.Center)
+    }
+    .width('100%')
+    .height('100%')
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+    .backgroundColor(BeatTheme.CARD)
+    .bindSheet($$this.cloudDbgShow, this.cloudDbgBuilder(), {
+      detents: [SheetSize.LARGE],
+      dragBar: true,
+      showClose: true,
+      backgroundColor: BeatTheme.CARD
+    })
+  }
+}

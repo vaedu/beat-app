@@ -1,0 +1,56 @@
+{
+  "app": {
+    "products": [
+      {
+        "name": "default",
+        "signingConfig": "default",
+        "targetSdkVersion": "26.0.0",
+        "compatibleSdkVersion": "6.1.0(23)",
+        "runtimeOS": "HarmonyOS",
+        "buildOption": {
+          "strictMode": {
+            "caseSensitiveCheck": true,
+            "useNormalizedOHMUrl": true
+          }
+        }
+      }
+    ],
+    "buildModeSet": [
+      {
+        "name": "debug"
+      },
+      {
+        "name": "release"
+      }
+    ],
+    "signingConfigs": [
+      {
+        "name": "default",
+        "type": "HarmonyOS",
+        "material": {
+          "storeFile": "C:/Users/vaedu/Desktop/beat/config/bate.p12",
+          "storePassword": "000000170FF77523128831E0D598ECF9706C478003FFCD256F892974FB58AA422E99DC8DD8FCC4",
+          "keyAlias": "bate",
+          "keyPassword": "00000017B2839FAA2ADF136045191E532E70B7FC9CA20B6B6E889180CA6FCA9A822F7FEB88BFA5",
+          "signAlg": "SHA256withECDSA",
+          "profile": "C:/Users/vaedu/Desktop/beat/config/bate-testDebug.p7b",
+          "certpath": "C:/Users/vaedu/Desktop/beat/config/bate.cer"
+        }
+      }
+    ]
+  },
+  "modules": [
+    {
+      "name": "entry",
+      "srcPath": "./entry",
+      "targets": [
+        {
+          "name": "default",
+          "applyToProducts": [
+            "default"
+          ]
+        }
+      ]
+    }
+  ]
+}

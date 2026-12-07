@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "@deveco/deveco-code-windows-x64": "^0.2.6",
+    "@deveco/deveco-code-windows-x64-baseline": "^0.2.6"
+  }
+}

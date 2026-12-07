@@ -1,0 +1,979 @@
+/**
+ * 统计页：今日/本周/本月/年度收入统计（支持标签筛选）+ 近 7 天收入柱状 + 本月简报
+ * + 存钱目标（进度、达成通知）+ 薪资台账（按月登记应发/实发/到账状态）
+ */
+import { BeatStore } from '../data/BeatStore';
+import { BeatPayCalc } from '../service/BeatPayCalc';
+import { BeatFmt } from '../utils/BeatFormat';
+import { BeatTheme } from '../utils/BeatTheme';
+import { BeatRangeStat, BeatBarPoint, BeatMonthBrief, BeatGoal, BeatPayroll, BeatWorkRecord } from '../model/BeatModels';
+
+class BeatGoalView {
+  goal: BeatGoal;
+  pct: number = 0;
+  left: number = 0;
+  meta: string = '';
+
+  constructor(goal: BeatGoal, pct: number, left: number, meta: string) {
+    this.goal = goal;
+    this.pct = pct;
+    this.left = left;
+    this.meta = meta;
+  }
+}
+
+@Component
+export struct StatsTab {
+  onToast: (msg: string) => void = (msg: string) => {};
+
+  @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
+  /** 深色生效值：翻转时通过 if/else 分支销毁重建，重新读取 BeatTheme 调色板 */
+  @StorageLink('beatDark') darkTheme: boolean = false;
+
+  @State tagOptions: string[] = [];
+  @State tagIdx: number = 0;
+  @State todayH: string = '0.0h';
+  @State todayE: string = '¥0.00';
+  @State weekH: string = '0.0h';
+  @State weekE: string = '¥0.00';
+  @State monthH: string = '0.0h';
+  @State monthE: string = '¥0.00';
+  @State yearH: string = '0.0h';
+  @State yearE: string = '¥0.00';
+  @State monthDays: string = '0';
+  @State monthAvgH: string = '0.0h';
+  @State briefOt: string = '0.0h';
+  @State briefWeekend: string = '0 天';
+  @State briefHoliday: string = '0 天';
+  @State bars: BeatBarPoint[] = [];
+  @State maxBarEarn: number = 1;
+  @State goalViews: BeatGoalView[] = [];
+  @State earnedStr: string = '¥0.00';
+  @State sheetShow: boolean = false;
+  @State sheetMode: string = 'goal'; // goal | pay
+  @State goalName: string = '';
+  @State goalAmount: string = '';
+  @State goalDate: string = '';
+  @State goalReward: string = '';
+  /** 目标编辑态：>0 为正在编辑的目标 id（0 = 新增），已达成开关仅编辑态显示 */
+  @State editGoalId: number = 0;
+  @State editGoalAchieved: boolean = false;
+  @State editGoalAchievedAt: number = 0;
+  @State payList: BeatPayroll[] = [];
+  @State payMonthStr: string = '';
+  @State payGross: string = '';
+  @State payNet: string = '';
+  @State payDateStr: string = '';
+  @State payNote: string = '';
+  @State payPaid: boolean = false;
+
+  private store: BeatStore = BeatStore.getInstance();
+
+  aboutToAppear(): void {
+    this.reload();
+  }
+
+  onVersionChange(): void {
+    this.reload();
+  }
+
+  private static mondayOf(d: Date): Date {
+    const x: Date = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+    const w: number = (x.getDay() + 6) % 7;
+    x.setDate(x.getDate() - w);
+    return x;
+  }
+
+  private activeExtra(): BeatRangeStat {
+    const out: BeatRangeStat = new BeatRangeStat();
+    const at = this.store.activeTimer;
+    if (at !== null && !at.paused) {
+      const today: string = BeatFmt.todayYmd();
+      const sp = BeatPayCalc.splitEarn(this.store.settings, at.startYmd, this.store.recordsH(today), at.elapsed);
+      out.ms = at.elapsed;
+      out.earn = sp.totalEarn;
+    }
+    return out;
+  }
+
+  private reload(): void {
+    const tag: string = this.tagIdx > 0 && this.tagIdx <= this.tagOptions.length ? this.tagOptions[this.tagIdx - 1] : '';
+    // 标签集合
+    const tags: Set<string> = new Set<string>();
+    this.store.records.forEach((list: BeatWorkRecord[]) => {
+      list.forEach((r: BeatWorkRecord) => {
+        r.tags.forEach((t: string) => {
+          tags.add(t);
+        });
+      });
+    });
+    const tagOpts: string[] = [];
+    tags.forEach((t: string) => {
+      tagOpts.push(t);
+    });
+    tagOpts.sort();
+    this.tagOptions = tagOpts;
+
+    const now: Date = new Date();
+    const todayYmd: string = BeatFmt.fmtYmd(now);
+    const mon: Date = StatsTab.mondayOf(now);
+    const sun: Date = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6);
+    const monthStart: Date = new Date(now.getFullYear(), now.getMonth(), 1);
+    const monthEnd: Date = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    const yearStart: Date = new Date(now.getFullYear(), 0, 1);
+    const yearEnd: Date = new Date(now.getFullYear(), 11, 31);
+
+    const extra: BeatRangeStat = this.activeExtra();
+    const t: BeatRangeStat = this.store.rangeStats(todayYmd, todayYmd, tag);
+    const w: BeatRangeStat = this.store.rangeStats(BeatFmt.fmtYmd(mon), BeatFmt.fmtYmd(sun), tag);
+    const m: BeatRangeStat = this.store.rangeStats(BeatFmt.fmtYmd(monthStart), BeatFmt.fmtYmd(monthEnd), tag);
+    const y: BeatRangeStat = this.store.rangeStats(BeatFmt.fmtYmd(yearStart), BeatFmt.fmtYmd(yearEnd), tag);
+    // 合并运行中计时（归属今天）
+    t.ms += extra.ms;
+    t.earn += extra.earn;
+    w.ms += extra.ms;
+    w.earn += extra.earn;
+    m.ms += extra.ms;
+    m.earn += extra.earn;
+    y.ms += extra.ms;
+    y.earn += extra.earn;
+
+    this.todayH = BeatFmt.hourOf(t.ms).toFixed(1) + 'h';
+    this.todayE = BeatFmt.money(t.earn);
+    this.weekH = BeatFmt.hourOf(w.ms).toFixed(1) + 'h';
+    this.weekE = BeatFmt.money(w.earn);
+    this.monthH = BeatFmt.hourOf(m.ms).toFixed(1) + 'h';
+    this.monthE = BeatFmt.money(m.earn);
+    this.yearH = BeatFmt.hourOf(y.ms).toFixed(1) + 'h';
+    this.yearE = BeatFmt.money(y.earn);
+    this.monthDays = m.days.toString();
+    this.monthAvgH = (m.days > 0 ? BeatFmt.hourOf(m.ms) / m.days : 0).toFixed(1) + 'h';
+
+    const brief: BeatMonthBrief = this.store.monthBrief();
+    this.briefOt = BeatFmt.hourOf(brief.otMs).toFixed(1) + 'h';
+    this.briefWeekend = brief.weekendDays + ' 天';
+    this.briefHoliday = brief.holidayDays + ' 天';
+
+    this.bars = this.store.weekBars(tag);
+    let maxE: number = 0;
+    this.bars.forEach((b: BeatBarPoint) => {
+      if (b.earn > maxE) {
+        maxE = b.earn;
+      }
+    });
+    this.maxBarEarn = maxE > 0 ? maxE : 1;
+
+    // 目标
+    const earned: number = this.store.totalEarnAll() + extra.earn;
+    this.earnedStr = BeatFmt.money(earned);
+    const views: BeatGoalView[] = [];
+    this.store.goals.forEach((g: BeatGoal) => {
+      const pct: number = g.amount > 0 ? Math.min(100, earned / g.amount * 100) : 0;
+      const left: number = Math.max(0, g.amount - earned);
+      let meta: string = '持续攒钱中';
+      if (g.date.length > 0) {
+        const target: Date = BeatFmt.parseYmd(g.date);
+        const today: Date = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const dl: number = Math.round((target.getTime() - today.getTime()) / 86400000);
+        if (dl < 0) {
+          meta = '已超期 ' + (-dl) + ' 天';
+        } else if (dl === 0) {
+          meta = '今天到期';
+        } else {
+          meta = '剩余 ' + dl + ' 天';
+        }
+      }
+      views.push(new BeatGoalView(g, pct, left, meta));
+      if (pct >= 100 && !g.notified) {
+        this.markGoalDone(g);
+      }
+    });
+    this.goalViews = views;
+    this.payList = this.store.payroll;
+  }
+
+  /** 目标达成：置达成标记并生成目标达成通知（参与云同步；同一目标只通知一次） */
+  private async markGoalDone(g: BeatGoal): Promise<void> {
+    await this.store.setGoalAchieved(g.id);
+    g.notified = true;
+    await this.store.pushGoalNotification(g, '目标达成',
+      '「' + g.name + '」已攒到 ' + BeatFmt.money(g.amount) + '，去兑现奖励吧！');
+    this.onToast('目标达成：' + g.name);
+  }
+
+  /** 目标表单：新增 / 按编辑态分流（editGoalId>0 为编辑） */
+  private async saveGoal(): Promise<void> {
+    const name: string = this.goalName.trim();
+    const amount: number = Number(this.goalAmount);
+    if (name.length === 0) {
+      this.onToast('请输入目标名称');
+      return;
+    }
+    if (isNaN(amount) || amount <= 0) {
+      this.onToast('请输入有效目标金额');
+      return;
+    }
+    if (this.editGoalId > 0) {
+      await this.store.updateGoal(this.editGoalId, name, amount, this.goalDate,
+        this.goalReward.trim(), this.editGoalAchievedAt);
+      this.resetGoalForm();
+      this.onToast('目标已修改');
+      return;
+    }
+    await this.store.addGoal(name, amount, this.goalDate, this.goalReward.trim());
+    this.resetGoalForm();
+    this.onToast('目标已添加');
+  }
+
+  /** 目标表单重置：退出编辑态并清空输入 */
+  private resetGoalForm(): void {
+    this.editGoalId = 0;
+    this.editGoalAchieved = false;
+    this.editGoalAchievedAt = 0;
+    this.goalName = '';
+    this.goalAmount = '';
+    this.goalDate = '';
+    this.goalReward = '';
+  }
+
+  /** 进入目标编辑态：预填表单并打开目标面板 */
+  private startEditGoal(g: BeatGoal): void {
+    this.editGoalId = g.id;
+    this.editGoalAchieved = g.achievedAt > 0;
+    this.editGoalAchievedAt = g.achievedAt;
+    this.goalName = g.name;
+    this.goalAmount = String(g.amount);
+    this.goalDate = g.date;
+    this.goalReward = g.reward;
+    this.sheetMode = 'goal';
+    this.sheetShow = true;
+  }
+
+  private pickGoalDate(): void {
+    DatePickerDialog.show({
+      selected: new Date(),
+      onDateAccept: (value: Date) => {
+        this.goalDate = BeatFmt.fmtYmd(value);
+      }
+    });
+  }
+
+  private async addPayroll(): Promise<void> {
+    const monthReg: RegExp = /^\d{4}-\d{2}$/;
+    if (!monthReg.test(this.payMonthStr)) {
+      this.onToast('月份格式为 YYYY-MM');
+      return;
+    }
+    const gross: number = Number(this.payGross);
+    if (isNaN(gross) || gross < 0) {
+      this.onToast('请填写有效应发金额');
+      return;
+    }
+    const netRaw: number = Number(this.payNet);
+    const net: number = isNaN(netRaw) ? gross : netRaw;
+    // 源头去重：同月已有台账按编辑处理（服务端按 payMonth 去重，避免本地双行）
+    let exist: BeatPayroll | null = null;
+    for (let i = 0; i < this.store.payroll.length; i++) {
+      if (this.store.payroll[i].month === this.payMonthStr) {
+        exist = this.store.payroll[i];
+        break;
+      }
+    }
+    if (exist !== null) {
+      await this.store.updatePayroll(exist.id, this.payMonthStr, gross, net,
+        this.payDateStr.trim(), this.payPaid, this.payNote.trim());
+      this.payMonthStr = '';
+      this.payGross = '';
+      this.payNet = '';
+      this.payDateStr = '';
+      this.payNote = '';
+      this.payPaid = false;
+      this.onToast('同月台账已存在，已按编辑更新');
+      return;
+    }
+    await this.store.addPayroll(this.payMonthStr, gross, net, this.payDateStr.trim(), this.payPaid, this.payNote.trim());
+    this.payMonthStr = '';
+    this.payGross = '';
+    this.payNet = '';
+    this.payDateStr = '';
+    this.payNote = '';
+    this.payPaid = false;
+    this.onToast('台账已添加');
+  }
+
+  private confirmClearGoals(): void {
+    AlertDialog.show({
+      title: '清空目标',
+      message: '将删除全部存钱目标，此操作不可恢复。',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '清空',
+        fontColor: BeatTheme.RED,
+        action: () => {
+          this.store.clearGoals();
+          this.onToast('目标已清空');
+        }
+      }
+    });
+  }
+
+  @Builder
+  statCell(title: string, hours: string, earn: string) {
+    Column({ space: 4 }) {
+      Text(title)
+        .fontSize(12)
+        .fontColor(BeatTheme.TEXT2)
+      Text(hours)
+        .fontSize(19)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(BeatTheme.TEXT)
+      Text(earn)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(BeatTheme.PRIMARY)
+    }
+    .layoutWeight(1)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  goalSheetBuilder() {
+    Column({ space: 14 }) {
+      Text(this.editGoalId > 0 ? '编辑目标' : '存钱目标')
+        .fontSize(17)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(BeatTheme.TEXT)
+
+      if (this.editGoalId > 0) {
+        Row({ space: 8 }) {
+          Text('正在编辑「' + this.goalName + '」')
+            .fontSize(12)
+            .fontColor(BeatTheme.WARN)
+            .layoutWeight(1)
+          Button('取消编辑')
+            .fontSize(12)
+            .height(26)
+            .padding({ left: 10, right: 10 })
+            .fontColor(BeatTheme.TEXT2)
+            .backgroundColor(BeatTheme.BORDER)
+            .borderRadius(13)
+            .onClick(() => {
+              this.resetGoalForm();
+            })
+        }
+        .width('100%')
+      }
+
+      Column({ space: 6 }) {
+        Text('目标名称')
+          .fontSize(13)
+          .fontColor(BeatTheme.TEXT2)
+        TextInput({ text: this.goalName, placeholder: '如：新手机' })
+          .height(42)
+          .fontSize(14)
+          .fontColor(BeatTheme.TEXT)
+          .placeholderColor(BeatTheme.TEXT2)
+          .caretColor(BeatTheme.PRIMARY)
+          .backgroundColor(BeatTheme.BG)
+          .onChange((v: string) => {
+            this.goalName = v;
+          })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+
+      Row({ space: 12 }) {
+        Column({ space: 6 }) {
+          Text('目标金额（元）')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+          TextInput({ text: this.goalAmount })
+            .height(42)
+            .fontSize(14)
+            .type(InputType.NUMBER_DECIMAL)
+            .fontColor(BeatTheme.TEXT)
+            .placeholderColor(BeatTheme.TEXT2)
+            .caretColor(BeatTheme.PRIMARY)
+            .backgroundColor(BeatTheme.BG)
+            .onChange((v: string) => {
+              this.goalAmount = v;
+            })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Column({ space: 6 }) {
+          Text('目标日期')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+          Button(this.goalDate.length > 0 ? this.goalDate : '选择日期')
+            .fontSize(14)
+            .fontColor(BeatTheme.TEXT)
+            .backgroundColor(BeatTheme.BG)
+            .borderRadius(10)
+            .height(42)
+            .width('100%')
+            .onClick(() => {
+              this.pickGoalDate();
+            })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+      }
+      .width('100%')
+
+      Column({ space: 6 }) {
+        Text('达成奖励')
+          .fontSize(13)
+          .fontColor(BeatTheme.TEXT2)
+        TextInput({ text: this.goalReward, placeholder: '如：奖励一顿大餐' })
+          .height(42)
+          .fontSize(14)
+          .fontColor(BeatTheme.TEXT)
+          .placeholderColor(BeatTheme.TEXT2)
+          .caretColor(BeatTheme.PRIMARY)
+          .backgroundColor(BeatTheme.BG)
+          .onChange((v: string) => {
+            this.goalReward = v;
+          })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+
+      if (this.editGoalId > 0) {
+        Row({ space: 8 }) {
+          Toggle({ type: ToggleType.Switch, isOn: this.editGoalAchieved })
+            .selectedColor(BeatTheme.SUCCESS)
+            .switchStyle({ unselectedColor: BeatTheme.SWITCH_TRACK_OFF, pointColor: BeatTheme.SWITCH_POINT })
+            .onChange((isOn: boolean) => {
+              this.editGoalAchieved = isOn;
+              this.editGoalAchievedAt = isOn
+                ? (this.editGoalAchievedAt > 0 ? this.editGoalAchievedAt : Date.now()) : 0;
+            })
+          Text('已达成（手动标记 / 取消达成）')
+            .fontSize(14)
+            .fontColor(BeatTheme.TEXT)
+        }
+        .width('100%')
+      }
+
+      Button(this.editGoalId > 0 ? '保存修改' : '添加目标')
+        .width('100%')
+        .height(44)
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .backgroundColor(BeatTheme.PRIMARY)
+        .borderRadius(12)
+        .onClick(() => {
+          this.saveGoal();
+        })
+
+      if (this.store.goals.length > 0) {
+        Divider().color(BeatTheme.BORDER)
+        ForEach(this.store.goals, (g: BeatGoal) => {
+          Row() {
+            Column({ space: 2 }) {
+              Text(g.name)
+                .fontSize(14)
+                .fontColor(BeatTheme.TEXT)
+              Text(BeatFmt.money(g.amount) + (g.reward.length > 0 ? ' · 奖励：' + g.reward : '') +
+                (g.achievedAt > 0 ? ' · 已达成' : ''))
+                .fontSize(12)
+                .fontColor(BeatTheme.TEXT2)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+            Button('编辑')
+              .fontSize(12)
+              .height(28)
+              .padding({ left: 12, right: 12 })
+              .margin({ right: 8 })
+              .fontColor(BeatTheme.PRIMARY)
+              .backgroundColor(BeatTheme.PRIMARY_SOFT)
+              .borderRadius(14)
+              .onClick(() => {
+                this.startEditGoal(g);
+              })
+            Button('删除')
+              .fontSize(12)
+              .height(28)
+              .padding({ left: 12, right: 12 })
+              .fontColor(BeatTheme.RED)
+              .backgroundColor('rgba(239,68,68,0.10)')
+              .borderRadius(14)
+              .onClick(() => {
+                this.store.removeGoal(g.id);
+                if (this.editGoalId === g.id) {
+                  this.resetGoalForm();
+                }
+              })
+          }
+          .width('100%')
+          .padding({ top: 6, bottom: 6 })
+        }, (g: BeatGoal) => g.id.toString() + '-' + g.achievedAt.toString())
+        Button('清空全部目标')
+          .fontSize(13)
+          .height(34)
+          .fontColor(BeatTheme.RED)
+          .backgroundColor(Color.Transparent)
+          .margin({ top: 4 })
+          .onClick(() => {
+            this.confirmClearGoals();
+          })
+      }
+    }
+    .width('100%')
+    .padding({ left: 20, right: 20, top: 12, bottom: 36 })
+  }
+
+  @Builder
+  paySheetBuilder() {
+    Scroll() {
+      Column({ space: 14 }) {
+        Text('薪资台账')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+          .margin({ top: 4, bottom: 2 })
+        if (this.payList.length === 0) {
+          Text('暂无薪资台账记录，按月登记应发 / 实发与到账状态。')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+        } else {
+          ForEach(this.payList, (p: BeatPayroll) => {
+            Row() {
+              Column({ space: 2 }) {
+                Text(p.month + (p.paid ? ' · 已到账' : ' · 未到账'))
+                  .fontSize(14)
+                  .fontColor(BeatTheme.TEXT)
+                Text('应发 ' + BeatFmt.money(p.gross) + ' · 实发 ' + BeatFmt.money(p.net) +
+                  (p.payDate.length > 0 ? ' · 发薪 ' + p.payDate : '') +
+                  (p.note.length > 0 ? ' · ' + p.note : ''))
+                  .fontSize(12)
+                  .fontColor(BeatTheme.TEXT2)
+              }
+              .alignItems(HorizontalAlign.Start)
+              .layoutWeight(1)
+              Button('删除')
+                .fontSize(12)
+                .height(28)
+                .padding({ left: 12, right: 12 })
+                .fontColor(BeatTheme.RED)
+                .backgroundColor('rgba(239,68,68,0.10)')
+                .borderRadius(14)
+                .onClick(() => {
+                  this.store.removePayroll(p.id);
+                })
+            }
+            .width('100%')
+            .padding({ top: 6, bottom: 6 })
+          }, (p: BeatPayroll) => p.id.toString())
+          Divider().color(BeatTheme.BORDER)
+        }
+
+        Text('新增台账')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.TEXT)
+
+        Row({ space: 12 }) {
+          Column({ space: 6 }) {
+            Text('月份（YYYY-MM）')
+              .fontSize(13)
+              .fontColor(BeatTheme.TEXT2)
+            TextInput({ text: this.payMonthStr, placeholder: '2026-11' })
+              .height(42)
+              .fontSize(14)
+              .fontColor(BeatTheme.TEXT)
+              .placeholderColor(BeatTheme.TEXT2)
+              .caretColor(BeatTheme.PRIMARY)
+              .backgroundColor(BeatTheme.BG)
+              .onChange((v: string) => {
+                this.payMonthStr = v;
+              })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          Column({ space: 6 }) {
+            Text('应发（元）')
+              .fontSize(13)
+              .fontColor(BeatTheme.TEXT2)
+            TextInput({ text: this.payGross })
+              .height(42)
+              .fontSize(14)
+              .type(InputType.NUMBER_DECIMAL)
+              .fontColor(BeatTheme.TEXT)
+              .placeholderColor(BeatTheme.TEXT2)
+              .caretColor(BeatTheme.PRIMARY)
+              .backgroundColor(BeatTheme.BG)
+              .onChange((v: string) => {
+                this.payGross = v;
+              })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+
+        Row({ space: 12 }) {
+          Column({ space: 6 }) {
+            Text('实发（元）')
+              .fontSize(13)
+              .fontColor(BeatTheme.TEXT2)
+            TextInput({ text: this.payNet, placeholder: '默认同应发' })
+              .height(42)
+              .fontSize(14)
+              .type(InputType.NUMBER_DECIMAL)
+              .fontColor(BeatTheme.TEXT)
+              .placeholderColor(BeatTheme.TEXT2)
+              .caretColor(BeatTheme.PRIMARY)
+              .backgroundColor(BeatTheme.BG)
+              .onChange((v: string) => {
+                this.payNet = v;
+              })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+
+          Column({ space: 6 }) {
+            Text('发薪日（可选）')
+              .fontSize(13)
+              .fontColor(BeatTheme.TEXT2)
+            TextInput({ text: this.payDateStr, placeholder: '2026-12-10' })
+              .height(42)
+              .fontSize(14)
+              .fontColor(BeatTheme.TEXT)
+              .placeholderColor(BeatTheme.TEXT2)
+              .caretColor(BeatTheme.PRIMARY)
+              .backgroundColor(BeatTheme.BG)
+              .onChange((v: string) => {
+                this.payDateStr = v;
+              })
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+
+        Column({ space: 6 }) {
+          Text('备注（可选）')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+          TextInput({ text: this.payNote, placeholder: '如：含加班补贴' })
+            .height(42)
+            .fontSize(14)
+            .backgroundColor(BeatTheme.BG)
+            .onChange((v: string) => {
+              this.payNote = v;
+            })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .width('100%')
+
+        Row({ space: 8 }) {
+          Toggle({ type: ToggleType.Switch, isOn: this.payPaid })
+            .selectedColor(BeatTheme.PRIMARY)
+            .switchStyle({ unselectedColor: BeatTheme.SWITCH_TRACK_OFF, pointColor: BeatTheme.SWITCH_POINT })
+            .onChange((isOn: boolean) => {
+              this.payPaid = isOn;
+            })
+          Text('已到账')
+            .fontSize(14)
+            .fontColor(BeatTheme.TEXT)
+        }
+
+        Button('添加台账')
+          .width('100%')
+          .height(44)
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .backgroundColor(BeatTheme.PRIMARY)
+          .borderRadius(12)
+          .onClick(() => {
+            this.addPayroll();
+          })
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 12, bottom: 36 })
+    }
+    .width('100%')
+    .constraintSize({ maxHeight: '80%' })
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+  }
+
+  /** 半模态内容：按 sheetMode 切换存钱目标 / 薪资台账（单节点单 bindSheet，避免多绑定冲突） */
+  @Builder
+  sheetBuilder() {
+    if (this.sheetMode === 'pay') {
+      this.paySheetBuilder()
+    } else {
+      this.goalSheetBuilder()
+    }
+  }
+
+  build() {
+    Column() {
+      if (this.darkTheme) {
+        this.pageBody()
+      } else {
+        this.pageBody()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .bindSheet($$this.sheetShow, this.sheetBuilder(), {
+      detents: [SheetSize.FIT_CONTENT],
+      dragBar: true,
+      showClose: true,
+      backgroundColor: this.darkTheme ? BeatTheme.CARD : BeatTheme.CARD
+    })
+  }
+
+  /** 页面主体：深色翻转时经 if/else 分支重建刷新配色 */
+  @Builder
+  pageBody() {
+    Scroll() {
+      Column({ space: 12 }) {
+        // 标签筛选
+        Row({ space: 10 }) {
+          Text('标签筛选')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+          Select(this.selectOptions())
+            .selected(this.tagIdx)
+            .value(this.tagIdx > 0 && this.tagIdx <= this.tagOptions.length ? this.tagOptions[this.tagIdx - 1] : '全部标签')
+            .fontColor(BeatTheme.TEXT)
+            .font({ size: 14 })
+            .height(36)
+            .backgroundColor(BeatTheme.CARD)
+            .borderRadius(18)
+            .onSelect((index: number) => {
+              this.tagIdx = index;
+              this.reload();
+            })
+          Blank()
+          Button('薪资台账')
+            .fontSize(13)
+            .height(32)
+            .padding({ left: 14, right: 14 })
+            .fontColor(BeatTheme.PRIMARY)
+            .backgroundColor(BeatTheme.PRIMARY_SOFT)
+            .borderRadius(16)
+            .onClick(() => {
+              this.sheetMode = 'pay';
+              this.sheetShow = true;
+            })
+        }
+        .width('100%')
+
+        // 统计卡
+        Column({ space: 10 }) {
+          Row() {
+            this.statCell('今日', this.todayH, this.todayE)
+            this.statCell('本周', this.weekH, this.weekE)
+          }
+          .width('100%')
+          Row() {
+            this.statCell('本月', this.monthH, this.monthE)
+            this.statCell('年度', this.yearH, this.yearE)
+          }
+          .width('100%')
+          Text('本月出勤 ' + this.monthDays + ' 天 · 日均 ' + this.monthAvgH)
+            .fontSize(12)
+            .fontColor(BeatTheme.TEXT2)
+        }
+        .width('100%')
+        .padding(14)
+        .backgroundColor(BeatTheme.CARD)
+        .borderRadius(20)
+
+        // 近 7 天柱状
+        Column({ space: 10 }) {
+          Text('近 7 天收入趋势')
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(BeatTheme.TEXT)
+          ForEach(this.bars, (b: BeatBarPoint) => {
+            Column({ space: 4 }) {
+              Row() {
+                Text(b.label)
+                  .fontSize(11)
+                  .fontColor(BeatTheme.TEXT2)
+                Blank()
+                Text(BeatFmt.money(b.earn))
+                  .fontSize(11)
+                  .fontColor(b.earn > 0 ? BeatTheme.TEXT : BeatTheme.TEXT2)
+              }
+              .width('100%')
+              Row() {
+                Row()
+                  .width((b.earn / this.maxBarEarn * 100).toFixed(1) + '%')
+                  .height(8)
+                  .backgroundColor(BeatTheme.PRIMARY)
+                  .borderRadius(4)
+              }
+              .width('100%')
+              .height(8)
+              .backgroundColor(BeatTheme.BORDER)
+              .borderRadius(4)
+            }
+            .width('100%')
+          }, (b: BeatBarPoint) => b.label + '-' + b.earn.toString())
+        }
+        .width('100%')
+        .padding(14)
+        .backgroundColor(BeatTheme.CARD)
+        .borderRadius(20)
+        .alignItems(HorizontalAlign.Start)
+
+        // 本月简报
+        Column({ space: 8 }) {
+          Text('本月简报')
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(BeatTheme.TEXT)
+          Row() {
+            Text('加班工时')
+              .fontSize(13)
+              .fontColor(BeatTheme.TEXT2)
+            Blank()
+            Text(this.briefOt)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(BeatTheme.TEXT)
+          }
+          .width('100%')
+          Row() {
+            Text('周末出勤')
+              .fontSize(13)
+              .fontColor(BeatTheme.TEXT2)
+            Blank()
+            Text(this.briefWeekend)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(BeatTheme.TEXT)
+          }
+          .width('100%')
+          Row() {
+            Text('节假日出勤')
+              .fontSize(13)
+              .fontColor(BeatTheme.TEXT2)
+            Blank()
+            Text(this.briefHoliday)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(BeatTheme.TEXT)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding(14)
+        .backgroundColor(BeatTheme.CARD)
+        .borderRadius(20)
+        .alignItems(HorizontalAlign.Start)
+
+        // 存钱目标
+        Column({ space: 12 }) {
+          Row() {
+            Text('存钱目标')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(BeatTheme.TEXT)
+            Blank()
+            Text('已攒 ' + this.earnedStr)
+              .fontSize(12)
+              .fontColor(BeatTheme.PRIMARY)
+          }
+          .width('100%')
+
+          if (this.goalViews.length === 0) {
+            Text('还没有目标，添加一个，看看离目标还有多远。')
+              .fontSize(13)
+              .fontColor(BeatTheme.TEXT2)
+          } else {
+            ForEach(this.goalViews, (v: BeatGoalView) => {
+              Column({ space: 6 }) {
+                Row() {
+                  Text(v.goal.name)
+                    .fontSize(14)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(BeatTheme.TEXT)
+                  Blank()
+                  Text(v.pct >= 100 ? '已达成' : v.pct.toFixed(1) + '%')
+                    .fontSize(12)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(v.pct >= 100 ? BeatTheme.SUCCESS : BeatTheme.PRIMARY)
+                }
+                .width('100%')
+                Progress({ value: v.pct, total: 100, type: ProgressType.Linear })
+                  .height(8)
+                  .color(v.pct >= 100 ? BeatTheme.SUCCESS : BeatTheme.PRIMARY)
+                  .backgroundColor(BeatTheme.BORDER)
+                  .borderRadius(4)
+                  .width('100%')
+                Row() {
+                  Text(v.meta)
+                    .fontSize(11)
+                    .fontColor(BeatTheme.TEXT2)
+                  Blank()
+                  Text('还差 ' + BeatFmt.money(v.left))
+                    .fontSize(11)
+                    .fontColor(BeatTheme.TEXT2)
+                }
+                .width('100%')
+                if (v.goal.reward.length > 0) {
+                  Text('奖励：' + v.goal.reward)
+                    .fontSize(11)
+                    .fontColor(BeatTheme.WARN)
+                }
+              }
+              .width('100%')
+              .padding(10)
+              .backgroundColor(BeatTheme.BG)
+              .borderRadius(12)
+              .alignItems(HorizontalAlign.Start)
+            }, (v: BeatGoalView) => v.goal.id.toString() + '-' + v.pct.toFixed(0))
+          }
+
+          Button('管理 / 添加目标')
+            .width('100%')
+            .height(40)
+            .fontSize(13)
+            .fontColor(BeatTheme.PRIMARY)
+            .backgroundColor(BeatTheme.PRIMARY_SOFT)
+            .borderRadius(20)
+            .onClick(() => {
+              this.sheetMode = 'goal';
+              this.sheetShow = true;
+            })
+        }
+        .width('100%')
+        .padding(14)
+        .backgroundColor(BeatTheme.CARD)
+        .borderRadius(20)
+        .alignItems(HorizontalAlign.Start)
+      }
+      .padding({ left: 16, right: 16, top: 8, bottom: 88 })
+      .width('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .scrollBar(BarState.Off)
+    .edgeEffect(EdgeEffect.Spring)
+    .backgroundColor(BeatTheme.BG)
+  }
+
+  private selectOptions(): SelectOption[] {
+    const opts: SelectOption[] = [{ value: '全部标签' }];
+    this.tagOptions.forEach((t: string) => {
+      opts.push({ value: t });
+    });
+    return opts;
+  }
+}

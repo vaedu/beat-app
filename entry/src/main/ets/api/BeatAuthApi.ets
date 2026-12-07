@@ -1,0 +1,245 @@
+/**
+ * 认证 API 与登录态编排（接口文档 6.1）：
+ * - API-AUTH-01 华为账号登录（授权码换 Token）
+ * - API-AUTH-02 Refresh Token 续期（静默登录第一层）
+ * - API-AUTH-03 退出当前设备
+ * - API-AUTH-05 查询当前用户信息
+ * - API-AUTH-06 注销账号（7 天冷静期，登录可撤销）
+ * 启动恢复见 restoreOnLaunch()；Token 落 Asset Store（BeatTokenStore）。
+ */
+import { http } from '@kit.NetworkKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
+import { bundleManager } from '@kit.AbilityKit';
+import { BeatHttp, BeatApiError } from './BeatHttp';
+import { BeatTokenStore } from './BeatTokenStore';
+import { BeatStore } from '../data/BeatStore';
+import {
+  BeatApiDevice, BeatApiUser, BeatLoginReq, BeatLoginData, BeatLoginEnvelope,
+  BeatRefreshReq, BeatRefreshData, BeatRefreshEnvelope, BeatVoidEnvelope,
+  BeatUserEnvelope, BeatDeleteAccountReq
+} from './BeatApiModels';
+
+export class BeatAuthApi {
+  /** 组装设备信息（deviceId 首次生成后持久化于 Asset Store） */
+  static async buildDevice(): Promise<BeatApiDevice> {
+    const d: BeatApiDevice = new BeatApiDevice();
+    d.deviceId = await BeatTokenStore.getDeviceId();
+    d.deviceName = deviceInfo.marketName.length > 0 ? deviceInfo.marketName : deviceInfo.productModel;
+    d.deviceModel = deviceInfo.productModel;
+    d.osVersion = deviceInfo.osFullName + ' API ' + deviceInfo.sdkApiVersion;
+    try {
+      const info: bundleManager.BundleInfo =
+        await bundleManager.getBundleInfoForSelf(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT);
+      d.appVersion = info.versionName ?? '1.0.0';
+    } catch (e) {
+      d.appVersion = '1.1.0';
+    }
+    d.deviceType = 'PHONE';
+    return d;
+  }
+
+  /** API-AUTH-01：华为账号登录（loginType：INTERACTIVE / SILENT） */
+  static async login(loginType: string, authorizationCode: string): Promise<BeatLoginData> {
+    const req: BeatLoginReq = new BeatLoginReq();
+    req.loginType = loginType;
+    req.authorizationCode = authorizationCode;
+    req.device = await BeatAuthApi.buildDevice();
+    const text: string = await BeatHttp.send(http.RequestMethod.POST, '/auth/huawei/login',
+      JSON.stringify(req), false);
+    const env: BeatLoginEnvelope = JSON.parse(text) as BeatLoginEnvelope;
+    if (env.code !== 0 || env.data === null || env.data === undefined) {
+      throw new BeatApiError(env.code, env.message, 200);
+    }
+    const data: BeatLoginData = env.data;
+    if (data.accessToken === undefined || data.accessToken.length === 0) {
+      throw new BeatApiError(-20, '登录响应缺少 accessToken');
+    }
+    if (data.refreshToken === undefined || data.refreshToken.length === 0) {
+      throw new BeatApiError(-21, '登录响应缺少 refreshToken');
+    }
+    return data;
+  }
+
+  /** API-AUTH-02：Refresh Token 续期（每次轮换，旧 Token 作废） */
+  static async refresh(): Promise<BeatRefreshData> {
+    const refreshToken: string = await BeatTokenStore.getRefreshToken();
+    if (refreshToken.length === 0) {
+      throw new BeatApiError(-22, '本地无 Refresh Token');
+    }
+    const req: BeatRefreshReq = new BeatRefreshReq();
+    req.refreshToken = refreshToken;
+    req.deviceId = await BeatTokenStore.getDeviceId();
+    const text: string = await BeatHttp.send(http.RequestMethod.POST, '/auth/token/refresh',
+      JSON.stringify(req), false);
+    const env: BeatRefreshEnvelope = JSON.parse(text) as BeatRefreshEnvelope;
+    if (env.code !== 0 || env.data === null || env.data === undefined) {
+      throw new BeatApiError(env.code, env.message, 200);
+    }
+    const data: BeatRefreshData = env.data;
+    if (data.accessToken === undefined || data.accessToken.length === 0) {
+      throw new BeatApiError(-23, '续期响应缺少 accessToken');
+    }
+    return data;
+  }
+
+  /** API-AUTH-05：查询当前用户信息（携带 Token） */
+  static async getUserInfo(): Promise<BeatApiUser> {
+    const text: string = await BeatAuthApi.authed((): Promise<string> => {
+      return BeatHttp.send(http.RequestMethod.GET, '/users/me', null, true);
+    });
+    const env: BeatUserEnvelope = JSON.parse(text) as BeatUserEnvelope;
+    if (env.code !== 0 || env.data === null || env.data === undefined) {
+      throw new BeatApiError(env.code, env.message, 200);
+    }
+    return env.data;
+  }
+
+  /** API-AUTH-03：退出当前设备（尽力调用，失败不阻塞本地清理） */
+  static async logout(): Promise<void> {
+    try {
+      await BeatAuthApi.authed((): Promise<string> => {
+        return BeatHttp.send(http.RequestMethod.POST, '/auth/logout', null, true);
+      });
+    } catch (e) {
+      // 网络失败不阻塞本地退出
+    }
+    await BeatAuthApi.clearLocal();
+  }
+
+  /** API-AUTH-06：注销账号（立即吊销全部会话，进入 7 天冷静期） */
+  static async deleteAccount(): Promise<void> {
+    const req: BeatDeleteAccountReq = new BeatDeleteAccountReq();
+    req.confirm = true;
+    req.reason = '';
+    const text: string = await BeatAuthApi.authed((): Promise<string> => {
+      return BeatHttp.send(http.RequestMethod.DELETE, '/users/me', JSON.stringify(req), true);
+    });
+    const env: BeatVoidEnvelope = JSON.parse(text) as BeatVoidEnvelope;
+    if (env.code !== 0) {
+      throw new BeatApiError(env.code, env.message, 200);
+    }
+    await BeatAuthApi.clearLocal();
+  }
+
+  /** 带鉴权请求：Access Token 过期（HTTP 401）时先续期再重试一次（供其他 API 模块复用） */
+  static async authed(fn: () => Promise<string>): Promise<string> {
+    try {
+      return await fn();
+    } catch (e) {
+      const err: BeatApiError = e as BeatApiError;
+      if (err.httpStatus !== 401) {
+        throw err;
+      }
+      const data: BeatRefreshData = await BeatAuthApi.refresh();
+      await BeatTokenStore.saveTokens(data.accessToken, data.refreshToken);
+      BeatHttp.setAccessToken(data.accessToken);
+      return await fn();
+    }
+  }
+
+  /** 登录成功后的本地落地：Token 入 Asset Store，账号信息入本地库 */
+  static async applyLogin(data: BeatLoginData): Promise<void> {
+    await BeatTokenStore.saveTokens(data.accessToken, data.refreshToken);
+    BeatHttp.setAccessToken(data.accessToken);
+    const user: BeatApiUser | null = data.user;
+    const userId: string = user !== null && user.userId !== undefined ? user.userId : '';
+    let nickname: string = '华为用户';
+    if (user !== null && user.nickname !== null && user.nickname !== undefined
+      && user.nickname.length > 0) {
+      nickname = user.nickname;
+    }
+    let avatarUrl: string = '';
+    if (user !== null && user.avatarUrl !== null && user.avatarUrl !== undefined) {
+      avatarUrl = user.avatarUrl;
+    }
+    const createdAt: number = user !== null && user.createdAt !== undefined
+      ? user.createdAt : Date.now();
+    await BeatStore.getInstance().loginWithAccount(userId, nickname, avatarUrl, createdAt);
+    // 登录响应携带云同步同意状态（API-SYNC-04），刷新本地缓存（无 policyVersion 时保留）
+    await BeatStore.getInstance().setSyncConsented(data.syncConsented === true, '');
+    // 登录响应未带昵称/头像时，通过 API-AUTH-05 补拉（AUTH-010）
+    await BeatAuthApi.ensureAccountInfo(true);
+  }
+
+  /**
+   * 账号信息补全（AUTH-010）：本地昵称/头像缺失或强制刷新时，
+   * 通过 API-AUTH-05 拉取更新；网络失败静默忽略，保留本地缓存。
+   */
+  static async ensureAccountInfo(force: boolean): Promise<void> {
+    const store: BeatStore = BeatStore.getInstance();
+    const acc = store.account;
+    if (acc === null) {
+      return;
+    }
+    const need: boolean = force || acc.nickname.length === 0 || acc.nickname === '华为用户'
+      || acc.avatarUrl.length === 0;
+    if (!need) {
+      return;
+    }
+    try {
+      const user: BeatApiUser = await BeatAuthApi.getUserInfo();
+      let nickname: string = '';
+      if (user.nickname !== null && user.nickname !== undefined) {
+        nickname = user.nickname;
+      }
+      let avatarUrl: string = '';
+      if (user.avatarUrl !== null && user.avatarUrl !== undefined) {
+        avatarUrl = user.avatarUrl;
+      }
+      if (nickname.length > 0 || avatarUrl.length > 0) {
+        await store.updateAccountInfo(nickname, avatarUrl);
+      }
+    } catch (e) {
+      // 静默失败，保留本地缓存账号信息
+    }
+  }
+
+  /** 清除本地登录态（Token + 账号信息，不影响游客数据） */
+  static async clearLocal(): Promise<void> {
+    BeatHttp.clearAccessToken();
+    await BeatTokenStore.clearAll();
+    await BeatStore.getInstance().logout();
+  }
+
+  /**
+   * 启动静默登录（第一层，AUTH-005/007）：
+   * 本地有 Refresh Token 则续期恢复登录态；20004/20005 或 401 清除本地保持游客。
+   * 本地账号信息缺失时通过 API-AUTH-05 补拉。
+   * 返回是否恢复登录态。
+   */
+  static async restoreOnLaunch(): Promise<boolean> {
+    const refreshToken: string = await BeatTokenStore.getRefreshToken();
+    if (refreshToken.length === 0) {
+      return false;
+    }
+    try {
+      const data: BeatRefreshData = await BeatAuthApi.refresh();
+      await BeatTokenStore.saveTokens(data.accessToken, data.refreshToken);
+      BeatHttp.setAccessToken(data.accessToken);
+      const store: BeatStore = BeatStore.getInstance();
+      if (!store.isLogged()) {
+        // 本地账号信息缺失（如数据被部分清理）：补拉用户信息
+        const user: BeatApiUser = await BeatAuthApi.getUserInfo();
+        let nickname: string = '华为用户';
+        if (user.nickname !== null && user.nickname !== undefined && user.nickname.length > 0) {
+          nickname = user.nickname;
+        }
+        let avatarUrl: string = '';
+        if (user.avatarUrl !== null && user.avatarUrl !== undefined) {
+          avatarUrl = user.avatarUrl;
+        }
+        await store.loginWithAccount(user.userId, nickname, avatarUrl, user.createdAt);
+      } else {
+        // 已登录：每次启动都从后端刷新昵称/头像，确保展示华为账号最新昵称
+        await BeatAuthApi.ensureAccountInfo(true);
+      }
+      return true;
+    } catch (e) {
+      const err: BeatApiError = e as BeatApiError;
+      if (err.code === 20004 || err.code === 20005 || err.httpStatus === 401) {
+        await BeatAuthApi.clearLocal();
+      }
+      return false;
+    }
+  }
+}

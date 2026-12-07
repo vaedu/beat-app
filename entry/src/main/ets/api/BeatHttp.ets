@@ -1,0 +1,185 @@
+/**
+ * 统一 HTTP 层：
+ * - URL = BeatApiConfig.baseUrl() + '/api/v1' + path
+ * - 统一请求头：Content-Type / X-App-Version / Authorization Bearer
+ * - 2xx 返回响应体文本，由上层按各自 Envelope 解析
+ * - 非 2xx 解析统一包装提取业务错误码；网络异常归一为 BeatApiError（code < 0）
+ * - Access Token 仅存内存，由 BeatAuthApi 从 Asset Store 加载 / 续期后注入
+ */
+import { http } from '@kit.NetworkKit';
+import { BusinessError } from '@kit.BasicServicesKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { BeatApiConfig } from './BeatApiConfig';
+
+const TAG: string = 'BeatHttp';
+const DOMAIN: number = 0x0001;
+
+/** 本地错误码（业务错误码 >= 0，来自后端第 7 章错误码表） */
+export class BeatLocalErr {
+  static readonly NETWORK: number = -1;
+  static readonly HTTP_FAIL: number = -2;
+  static readonly USER_CANCEL: number = -100;
+  static readonly NOT_LOGGED_IN: number = -101;
+  static readonly APP_NOT_AUTHORIZED: number = -102;
+  static readonly ACCOUNT_KIT_NETWORK: number = -103;
+  static readonly ACCOUNT_KIT_FAIL: number = -104;
+}
+
+/** 统一错误对象：code >= 0 为后端业务错误码，< 0 为本地错误 */
+export class BeatApiError extends Error {
+  code: number = -1;
+  msg: string = '';
+  httpStatus: number = 0;
+  /** 非 2xx 响应体原文（50001 冲突等需要读取 data.currentSession 的场景） */
+  body: string = '';
+
+  constructor(code: number, msg: string, httpStatus: number = 0, body: string = '') {
+    super(msg);
+    this.name = 'BeatApiError';
+    this.code = code;
+    this.msg = msg;
+    this.httpStatus = httpStatus;
+    this.body = body;
+  }
+}
+
+/** 错误提示文案（接口文档第 7 章常用码 + 本地错误） */
+export class BeatApiErrMsg {
+  static of(e: BeatApiError): string {
+    if (e.code === 10001) {
+      return '请求参数错误';
+    }
+    if (e.code === 20006) {
+      return '华为授权校验失败，请重新登录';
+    }
+    if (e.code === 20008) {
+      return '账号已冻结';
+    }
+    if (e.code === 20009) {
+      return '未同意云同步，请先开启云同步';
+    }
+    if (e.code === 30002) {
+      return '云端没有这条记录';
+    }
+    if (e.code === 60001) {
+      return '请求过于频繁，请稍后再试';
+    }
+    if (e.code === BeatLocalErr.NETWORK) {
+      return '网络异常，请检查网络或后端地址';
+    }
+    if (e.code === BeatLocalErr.USER_CANCEL) {
+      return '已取消授权';
+    }
+    if (e.code === BeatLocalErr.NOT_LOGGED_IN) {
+      return '未登录华为账号，请先在系统登录';
+    }
+    if (e.code === BeatLocalErr.APP_NOT_AUTHORIZED) {
+      return '应用未获得华为账号授权';
+    }
+    if (e.msg.length > 0) {
+      return e.msg;
+    }
+    return '请求失败（' + e.code + '）';
+  }
+}
+
+/** 非业务响应解析用的最小包装 */
+class BeatHttpRespEnvelope {
+  code: number = -1;
+  message: string = '';
+}
+
+export class BeatHttp {
+  private static accessToken: string = '';
+
+  static setAccessToken(token: string): void {
+    BeatHttp.accessToken = token;
+  }
+
+  static clearAccessToken(): void {
+    BeatHttp.accessToken = '';
+  }
+
+  /**
+   * 发起请求，返回响应体文本。
+   * 失败统一抛 BeatApiError（含后端业务错误码或本地错误码）。
+   * extraHeaders：附加请求头（如 Idempotency-Key），覆盖同名默认头。
+   */
+  static async send(method: http.RequestMethod, path: string, body: string | null,
+    needAuth: boolean, extraHeaders: Record<string, string> | null = null): Promise<string> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-App-Version': '1.1.0'
+    };
+    if (needAuth && BeatHttp.accessToken.length > 0) {
+      headers['Authorization'] = 'Bearer ' + BeatHttp.accessToken;
+    }
+    if (extraHeaders !== null) {
+      const keys: string[] = Object.keys(extraHeaders);
+      keys.forEach((k: string) => {
+        headers[k] = extraHeaders[k];
+      });
+    }
+    const url: string = BeatApiConfig.baseUrl() + '/api/v1' + path;
+    hilog.info(DOMAIN, TAG, 'HTTP 请求：%{public}s %{public}s（body %{public}d 字符，auth=%{public}s）',
+      String(method), url, body === null ? 0 : body.length, String(needAuth));
+    if (body !== null && body.length > 0) {
+      const bodyHead: string = body.length > 1500
+        ? body.substring(0, 1500) + '…(共 ' + body.length + ' 字符)' : body;
+      hilog.info(DOMAIN, TAG, 'HTTP 请求体：%{public}s', bodyHead);
+    }
+    const client: http.HttpRequest = http.createHttp();
+    try {
+      const opts: http.HttpRequestOptions = {
+        method: method,
+        header: headers,
+        extraData: body === null ? undefined : body,
+        connectTimeout: 10000,
+        readTimeout: 15000,
+        expectDataType: http.HttpDataType.STRING
+      };
+      const resp: http.HttpResponse = await client.request(url, opts);
+      const status: number = resp.responseCode;
+      let text: string = '';
+      if (typeof resp.result === 'string') {
+        text = resp.result;
+      } else {
+        text = String(resp.result);
+      }
+      const textHead: string = text.length > 800
+        ? text.substring(0, 800) + '…(共 ' + text.length + ' 字符)' : text;
+      hilog.info(DOMAIN, TAG, 'HTTP 响应：%{public}s → %{public}d（%{public}d 字符）：%{public}s',
+        url, status, text.length, textHead);
+      if (status < 200 || status >= 300) {
+        const errHead: string = text.length > 1500 ? text.substring(0, 1500) : text;
+        hilog.warn(DOMAIN, TAG, 'HTTP 非 2xx：%{public}s → %{public}d，响应体：%{public}s',
+          url, status, errHead);
+        throw BeatHttp.toApiError(text, status);
+      }
+      return text;
+    } catch (e) {
+      if (e instanceof BeatApiError) {
+        throw e;
+      }
+      const err: BusinessError = e as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'HTTP 网络异常：%{public}s err.code=%{public}d msg=%{public}s',
+        url, err.code, err.message);
+      throw new BeatApiError(BeatLocalErr.NETWORK, '网络异常：' + err.code + ' ' + err.message);
+    } finally {
+      client.destroy();
+    }
+  }
+
+  /** 非业务响应 -> BeatApiError（尽力提取业务错误码，保留响应体原文） */
+  private static toApiError(text: string, status: number): BeatApiError {
+    try {
+      const env: BeatHttpRespEnvelope = JSON.parse(text) as BeatHttpRespEnvelope;
+      if (env.code !== undefined && env.code !== null) {
+        return new BeatApiError(env.code, env.message ?? '请求失败', status, text);
+      }
+    } catch (e) {
+      // 响应体非 JSON，走通用错误
+    }
+    return new BeatApiError(BeatLocalErr.HTTP_FAIL, '请求失败（HTTP ' + status + '）', status, text);
+  }
+}
