@@ -125,9 +125,9 @@ export default class EntryAbility extends UIAbility {
     try {
       this.win.setWindowSystemBarProperties({
         statusBarColor: '#00000000',
-        statusBarContentColor: dark ? '#FFFFFF' : '#1F2329',
+        statusBarContentColor: dark ? '#FFFFFF' : '#1A1A1A',
         navigationBarColor: '#00000000',
-        navigationBarContentColor: dark ? '#FFFFFF' : '#1F2329'
+        navigationBarContentColor: dark ? '#FFFFFF' : '#1A1A1A'
       });
     } catch (err) {
       hilog.error(DOMAIN, 'testTag', 'Failed to set system bar. Cause: %{public}s', JSON.stringify(err));

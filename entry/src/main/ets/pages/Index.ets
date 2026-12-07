@@ -104,9 +104,9 @@ struct Index {
     window.getLastWindow(getContext(this)).then((win: window.Window) => {
       win.setWindowSystemBarProperties({
         statusBarColor: '#00000000',
-        statusBarContentColor: dark ? '#FFFFFF' : '#1F2329',
+        statusBarContentColor: dark ? '#FFFFFF' : '#1A1A1A',
         navigationBarColor: '#00000000',
-        navigationBarContentColor: dark ? '#FFFFFF' : '#1F2329'
+        navigationBarContentColor: dark ? '#FFFFFF' : '#1A1A1A'
       });
     }).catch(() => {
     });
@@ -291,7 +291,7 @@ struct Index {
     .height('100%')
     .linearGradient({
       angle: 135,
-      colors: [['#3A5EE3', 0], ['#6C4CE0', 1]]
+      colors: [['#2F4BE0', 0], ['#6C4CE0', 1]]
     })
     .alignItems(HorizontalAlign.Center)
   }
@@ -352,7 +352,7 @@ struct Index {
                     Blank()
                     Text(this.fmtNotifTime(n.time))
                       .fontSize(11)
-                      .fontColor(BeatTheme.TEXT2)
+                      .fontColor(BeatTheme.TEXT3)
                   }
                   .width('100%')
                   Text(n.body)
@@ -392,7 +392,7 @@ struct Index {
           .fontColor(BeatTheme.TEXT)
         Text(this.logged ? '已登录 · ' + this.accountNickname : '游客模式 · 本地记录')
           .fontSize(11)
-          .fontColor(BeatTheme.TEXT2)
+          .fontColor(BeatTheme.TEXT3)
       }
       .alignItems(HorizontalAlign.Start)
       Blank()

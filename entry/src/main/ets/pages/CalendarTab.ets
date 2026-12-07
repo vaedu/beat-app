@@ -446,6 +446,9 @@ export struct CalendarTab {
   }
 
   private dayNumColor(cell: BeatCalCell): string {
+    if (cell.ymd === this.selectedYmd) {
+      return cell.isToday ? BeatTheme.PRIMARY : BeatTheme.TEXT;
+    }
     if (cell.isHoliday) {
       return BeatTheme.HOLIDAY;
     }
@@ -455,7 +458,7 @@ export struct CalendarTab {
     if (cell.isToday) {
       return BeatTheme.PRIMARY;
     }
-    return cell.inMonth ? BeatTheme.TEXT : (BeatTheme.isDark() ? '#C0C6D0' : '#667080');
+    return cell.inMonth ? BeatTheme.TEXT : BeatTheme.TEXT3;
   }
 
   @Builder
@@ -854,7 +857,7 @@ export struct CalendarTab {
             Blank()
             Text('红=法定节假日 橙=周末')
               .fontSize(11)
-              .fontColor(BeatTheme.TEXT2)
+              .fontColor(BeatTheme.TEXT3)
           }
           .width('100%')
 
@@ -863,7 +866,7 @@ export struct CalendarTab {
             ForEach(['日', '一', '二', '三', '四', '五', '六'], (w: string) => {
               Text(w)
                 .fontSize(12)
-                .fontColor(BeatTheme.TEXT2)
+                .fontColor(BeatTheme.TEXT3)
                 .textAlign(TextAlign.Center)
                 .layoutWeight(1)
             }, (w: string) => w)

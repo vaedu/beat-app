@@ -91,7 +91,7 @@ export struct MineTab {
     .borderRadius(20)
     .linearGradient({
       angle: 135,
-      colors: [['#3A5EE3', 0], ['#6C4CE0', 1]]
+      colors: [['#2F4BE0', 0], ['#6C4CE0', 1]]
     })
   }
 

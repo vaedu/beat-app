@@ -17,7 +17,7 @@ export class BeatSettings {
   alertMin: number = 0;
   motivSource: string = 'local'; // local | network | custom | mixed
   customMotiv: string = '';
-  themeColor: string = '#4F6EF7';
+  themeColor: string = '#2F4BE0';
   timeColor: string = '';
   moneyColor: string = '';
   calendarOn: boolean = true;
