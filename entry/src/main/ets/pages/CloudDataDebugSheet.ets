@@ -34,7 +34,7 @@ struct DbgChip {
       .fontSize(12)
       .fontColor(this.active ? '#FFFFFF' : BeatTheme.TEXT2)
       .padding({ left: 12, right: 12, top: 7, bottom: 7 })
-      .backgroundColor(this.active ? BeatTheme.PRIMARY : BeatTheme.BG)
+      .backgroundColor(this.active ? BeatTheme.PRIMARY_SOLID : BeatTheme.BG)
       .borderRadius(14)
       .onClick(() => {
         this.onPick();
@@ -545,7 +545,7 @@ export struct CloudDataDebugSheet {
       .height(36)
       .fontSize(13)
       .fontColor('#FFFFFF')
-      .backgroundColor(BeatTheme.PRIMARY)
+      .backgroundColor(BeatTheme.PRIMARY_SOLID)
       .borderRadius(18)
       .enabled(!this.busy)
       .onClick(() => {

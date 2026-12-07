@@ -71,7 +71,7 @@ export struct MineTab {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
         Text(this.logged ? '已登录 · 华为账号' : '游客模式 · 数据仅保存在本机')
           .fontSize(12)
-          .fontColor('rgba(255,255,255,0.85)')
+          .fontColor('rgba(255,255,255,0.9)')
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
@@ -79,7 +79,7 @@ export struct MineTab {
         .fontSize(13)
         .height(32)
         .padding({ left: 14, right: 14 })
-        .fontColor(BeatTheme.PRIMARY)
+        .fontColor(BeatTheme.PRIMARY_SOLID)
         .backgroundColor('#FFFFFF')
         .borderRadius(16)
         .onClick(() => {
@@ -91,7 +91,7 @@ export struct MineTab {
     .borderRadius(20)
     .linearGradient({
       angle: 135,
-      colors: [['#4F6EF7', 0], ['#7C5CF5', 1]]
+      colors: [['#3A5EE3', 0], ['#6C4CE0', 1]]
     })
   }
 

@@ -130,7 +130,7 @@ export struct ToolsManageSheet {
                 .height(30)
                 .padding({ left: 14, right: 14 })
                 .fontColor(Color.White)
-                .backgroundColor(BeatTheme.PRIMARY)
+                .backgroundColor(BeatTheme.PRIMARY_SOLID)
                 .borderRadius(15)
                 .onClick(() => {
                   this.restore(r.item.id);

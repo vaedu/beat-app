@@ -262,7 +262,7 @@ struct Index {
         .fontColor('#FFFFFF')
       Text('计时 · 计薪 · 目标，每一分钟都算数')
         .fontSize(14)
-        .fontColor('rgba(255,255,255,0.85)')
+        .fontColor('rgba(255,255,255,0.9)')
       Text('“' + this.welcomeQuote + '”')
         .fontSize(15)
         .fontColor('#FFFFFF')
@@ -275,7 +275,7 @@ struct Index {
           .height(48)
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
-          .fontColor(BeatTheme.PRIMARY)
+          .fontColor(BeatTheme.PRIMARY_SOLID)
           .backgroundColor('#FFFFFF')
           .borderRadius(24)
           .onClick(() => {
@@ -283,7 +283,7 @@ struct Index {
           })
         Text('游客模式 · 数据仅保存在本机')
           .fontSize(12)
-          .fontColor('rgba(255,255,255,0.7)')
+          .fontColor('rgba(255,255,255,0.9)')
       }
       .padding({ bottom: this.safeBottom + 20 })
     }
@@ -291,7 +291,7 @@ struct Index {
     .height('100%')
     .linearGradient({
       angle: 135,
-      colors: [['#4F6EF7', 0], ['#7C5CF5', 1]]
+      colors: [['#3A5EE3', 0], ['#6C4CE0', 1]]
     })
     .alignItems(HorizontalAlign.Center)
   }
@@ -400,7 +400,7 @@ struct Index {
         count: this.unread,
         maxCount: 99,
         position: BadgePosition.RightTop,
-        style: { badgeSize: 14, badgeColor: BeatTheme.RED, color: '#FFFFFF' }
+        style: { badgeSize: 14, badgeColor: BeatTheme.RED_SOLID, color: '#FFFFFF' }
       }) {
         Text('🔔')
           .fontSize(22)
@@ -546,7 +546,7 @@ struct Index {
               .height(38)
               .fontSize(14)
               .fontColor('#FFFFFF')
-              .backgroundColor(BeatTheme.PRIMARY)
+              .backgroundColor(BeatTheme.PRIMARY_SOLID)
               .borderRadius(19)
               .onClick(() => {
                 this.motivShow = false;
@@ -584,7 +584,7 @@ struct Index {
               .height(40)
               .fontSize(14)
               .fontColor('#FFFFFF')
-              .backgroundColor(BeatTheme.PRIMARY)
+              .backgroundColor(BeatTheme.PRIMARY_SOLID)
               .borderRadius(20)
               .onClick(() => {
                 if (this.guideStep >= 3) {

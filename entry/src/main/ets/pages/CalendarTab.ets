@@ -455,7 +455,7 @@ export struct CalendarTab {
     if (cell.isToday) {
       return BeatTheme.PRIMARY;
     }
-    return cell.inMonth ? BeatTheme.TEXT : '#C0C6D0';
+    return cell.inMonth ? BeatTheme.TEXT : (BeatTheme.isDark() ? '#C0C6D0' : '#667080');
   }
 
   @Builder
@@ -564,7 +564,7 @@ export struct CalendarTab {
           .height(44)
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
-          .backgroundColor(BeatTheme.PRIMARY)
+          .backgroundColor(BeatTheme.PRIMARY_SOLID)
           .borderRadius(12)
           .onClick(() => {
             this.saveEdit();
@@ -589,7 +589,7 @@ export struct CalendarTab {
           .height(44)
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
-          .backgroundColor(BeatTheme.PRIMARY)
+          .backgroundColor(BeatTheme.PRIMARY_SOLID)
           .borderRadius(12)
           .onClick(() => {
             this.saveTags();
@@ -643,7 +643,7 @@ export struct CalendarTab {
           .height(44)
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
-          .backgroundColor(BeatTheme.PRIMARY)
+          .backgroundColor(BeatTheme.PRIMARY_SOLID)
           .borderRadius(12)
           .onClick(() => {
             this.doCopy();

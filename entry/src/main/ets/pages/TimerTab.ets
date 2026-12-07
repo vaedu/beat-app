@@ -1003,7 +1003,7 @@ export struct TimerTab {
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
           .fontColor('#FFFFFF')
-          .backgroundColor(BeatTheme.PRIMARY)
+          .backgroundColor(BeatTheme.PRIMARY_SOLID)
           .borderRadius(22)
           .margin({ top: 4 })
           .onClick(() => {
@@ -1070,7 +1070,7 @@ export struct TimerTab {
                 .height(48)
                 .fontSize(16)
                 .fontWeight(FontWeight.Medium)
-                .backgroundColor(BeatTheme.PRIMARY)
+                .backgroundColor(BeatTheme.PRIMARY_SOLID)
                 .borderRadius(24)
                 .onClick(() => {
                   this.startTimer();
@@ -1081,7 +1081,7 @@ export struct TimerTab {
                 .height(48)
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
-                .backgroundColor(this.paused ? BeatTheme.PRIMARY : BeatTheme.CARD)
+                .backgroundColor(this.paused ? BeatTheme.PRIMARY_SOLID : BeatTheme.CARD)
                 .fontColor(this.paused ? Color.White : BeatTheme.TEXT)
                 .borderRadius(24)
                 .border({ width: 1, color: BeatTheme.BORDER })
@@ -1109,7 +1109,7 @@ export struct TimerTab {
                 .height(48)
                 .fontSize(15)
                 .fontWeight(FontWeight.Medium)
-                .backgroundColor(BeatTheme.RED)
+                .backgroundColor(BeatTheme.RED_SOLID)
                 .fontColor(Color.White)
                 .borderRadius(24)
                 .onClick(() => {

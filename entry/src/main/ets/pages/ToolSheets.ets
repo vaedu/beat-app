@@ -104,7 +104,7 @@ struct BeatCalcButton {
       .height(44)
       .fontSize(15)
       .fontWeight(FontWeight.Medium)
-      .backgroundColor(BeatTheme.PRIMARY)
+      .backgroundColor(BeatTheme.PRIMARY_SOLID)
       .borderRadius(12)
       .onClick(() => {
         this.onRun();

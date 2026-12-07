@@ -17,15 +17,39 @@ export class BeatTheme {
     return BeatTheme.dark;
   }
 
-  static readonly PRIMARY: string = '#4F6EF7';
-  static readonly SUCCESS: string = '#34D399';
-  static readonly RED: string = '#EF4444';
-  static readonly WARN: string = '#F59E0B';
-  static readonly HOLIDAY: string = '#EF4444';
-  static readonly WEEKEND: string = '#F59E0B';
+  /** 实心主题色：主按钮等填充背景（配白字，深浅色通用，对比度 5.4:1） */
+  static readonly PRIMARY_SOLID: string = '#3A5EE3';
+
+  /** 实心警示红：徽标/结束按钮等填充背景（配白字，深浅色通用，对比度 5.0:1） */
+  static readonly RED_SOLID: string = '#D32F2F';
+
+  /** 文字/图标用主题色：深色下提亮，保证与卡片/页面背景对比度 ≥ 4.5:1 */
+  static get PRIMARY(): string {
+    return BeatTheme.dark ? '#8FA2FF' : '#3A5EE3';
+  }
+
+  static get SUCCESS(): string {
+    return BeatTheme.dark ? '#34D399' : '#047857';
+  }
+
+  static get RED(): string {
+    return BeatTheme.dark ? '#F87171' : '#C62828';
+  }
+
+  static get WARN(): string {
+    return BeatTheme.dark ? '#F59E0B' : '#B45309';
+  }
+
+  static get HOLIDAY(): string {
+    return BeatTheme.RED;
+  }
+
+  static get WEEKEND(): string {
+    return BeatTheme.WARN;
+  }
 
   static get PRIMARY_SOFT(): string {
-    return BeatTheme.dark ? 'rgba(79,110,247,0.24)' : 'rgba(79,110,247,0.12)';
+    return BeatTheme.dark ? 'rgba(58,94,227,0.24)' : 'rgba(58,94,227,0.12)';
   }
 
   static get BG(): string {
@@ -41,7 +65,7 @@ export class BeatTheme {
   }
 
   static get TEXT2(): string {
-    return BeatTheme.dark ? '#9AA3B0' : '#7A818E';
+    return BeatTheme.dark ? '#9AA3B0' : '#5F6875';
   }
 
   static get BORDER(): string {

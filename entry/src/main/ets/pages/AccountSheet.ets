@@ -107,7 +107,7 @@ struct ConsentPolicyDialog {
           .height(40)
           .fontSize(14)
           .fontColor('#FFFFFF')
-          .backgroundColor(BeatTheme.PRIMARY)
+          .backgroundColor(BeatTheme.PRIMARY_SOLID)
           .borderRadius(20)
           .onClick(() => {
             this.controller?.close();
@@ -622,7 +622,7 @@ export struct AccountSheet {
             .fontSize(15)
             .fontWeight(FontWeight.Medium)
             .fontColor('#FFFFFF')
-            .backgroundColor(BeatTheme.PRIMARY)
+            .backgroundColor(BeatTheme.PRIMARY_SOLID)
             .borderRadius(23)
             .enabled(!this.busy)
             .onClick(() => {

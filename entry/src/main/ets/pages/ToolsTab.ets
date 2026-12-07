@@ -302,7 +302,7 @@ export struct ToolsTab {
           .width(18)
           .height(18)
           .textAlign(TextAlign.Center)
-          .backgroundColor(BeatTheme.RED)
+          .backgroundColor(BeatTheme.RED_SOLID)
           .borderRadius(9)
           .offset({ x: 7, y: -7 })
           .onClick(() => {
@@ -383,7 +383,7 @@ export struct ToolsTab {
             .height(44)
             .fontSize(15)
             .fontWeight(FontWeight.Medium)
-            .backgroundColor(BeatTheme.PRIMARY)
+            .backgroundColor(BeatTheme.PRIMARY_SOLID)
             .borderRadius(12)
             .margin({ top: 12 })
             .onClick(() => {
@@ -436,7 +436,7 @@ export struct ToolsTab {
             .height(32)
             .padding({ left: 16, right: 16 })
             .fontColor(Color.White)
-            .backgroundColor(BeatTheme.PRIMARY)
+            .backgroundColor(BeatTheme.PRIMARY_SOLID)
             .borderRadius(16)
             .onClick(() => {
               this.endDrag();

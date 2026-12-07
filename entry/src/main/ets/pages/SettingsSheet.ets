@@ -643,7 +643,7 @@ export struct SettingsSheet {
             .height(40)
             .fontSize(14)
             .fontColor('#FFFFFF')
-            .backgroundColor(BeatTheme.PRIMARY)
+            .backgroundColor(BeatTheme.PRIMARY_SOLID)
             .borderRadius(20)
             .onClick(() => {
               this.savePaySettings();
@@ -804,7 +804,7 @@ export struct SettingsSheet {
             .height(40)
             .fontSize(14)
             .fontColor('#FFFFFF')
-            .backgroundColor(BeatTheme.PRIMARY)
+            .backgroundColor(BeatTheme.PRIMARY_SOLID)
             .borderRadius(20)
             .onClick(() => {
               this.saveMotivSettings();
