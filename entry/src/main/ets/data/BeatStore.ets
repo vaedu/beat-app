@@ -1112,6 +1112,19 @@ export class BeatStore {
     return fresh;
   }
 
+  /**
+   * 手动"立即同步"前调用：把 pending 行的退避时间清零（立即到期）。
+   * 此前推送失败过的行进入退避窗口（next_retry_at 在未来），syncDueBatch 不会选出，
+   * 手动推送表现为"点了没反应、也无请求"；清零后手动同步立即可推。
+   * request_id 保留（沿用幂等键重试安全），retry_count 保留（沿用最大重试次数语义）。
+   */
+  async syncForceDuePending(): Promise<void> {
+    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    pred.equalTo('status', 'pending');
+    const row: relationalStore.ValuesBucket = { 'next_retry_at': 0 };
+    await this.db().update(row, pred);
+  }
+
   /** 为新批次分配 requestId（持久化，重试沿用） */
   async syncAssignRequestId(items: BeatSyncQueueItem[], requestId: string): Promise<void> {
     const ids: string[] = [];
@@ -3069,7 +3082,7 @@ export class BeatStore {
     return c;
   }
 
-  // ==================== 账号（本地演示版） ====================
+  // ==================== 账号（后端已接入：华为账号登录态本地缓存） ====================
 
   private async loadAccountAndFlags(): Promise<void> {
     const raw: string | null = await this.kvGet('account');

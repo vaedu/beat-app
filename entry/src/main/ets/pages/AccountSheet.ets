@@ -15,7 +15,8 @@ import { BeatFmt } from '../utils/BeatFormat';
 import { BeatTheme, PRIVACY_URL } from '../utils/BeatTheme';
 import { BeatHuaweiAuth } from '../api/BeatHuaweiAuth';
 import { BeatAuthApi } from '../api/BeatAuthApi';
-import { BeatApiError, BeatApiErrMsg, BeatLocalErr } from '../api/BeatHttp';
+import { BeatApiError, BeatApiErrMsg, BeatLocalErr, BeatHttp } from '../api/BeatHttp';
+import { BeatApiConfig, BeatEnv } from '../api/BeatApiConfig';
 import { BeatSyncApi } from '../api/BeatSyncApi';
 import { BeatSync } from '../service/BeatSync';
 import { BeatMigration } from '../service/BeatMigration';
@@ -141,9 +142,13 @@ export struct AccountSheet {
   @State syncFailed: number = 0;
   /** 数据迁移行状态文案（打开/迁移后刷新） */
   @State migLabel: string = '本地数据可迁移';
-  /** 调试签名包（appProvisionType=debug）才显示云端数据查询调试入口 */
+  /** 调试签名包（appProvisionType=debug）才显示调试入口（云端查询 / 后端环境切换） */
   @State debugMode: boolean = false;
   @State cloudDbgShow: boolean = false;
+  /** 调试后端环境选项：0=ngrok（REMOTE）、1=正式服（PROD），仅调试包可见 */
+  @State dbgEnvIdx: number = 0;
+
+  private static readonly DBG_ENV_NAMES: string[] = ['ngrok（REMOTE）', '正式服（PROD）'];
 
   private store: BeatStore = BeatStore.getInstance();
 
@@ -170,14 +175,11 @@ export struct AccountSheet {
     this.refreshConsent();
     this.refreshMigLabel();
     this.checkDebugMode();
+    this.dbgEnvIdx = BeatApiConfig.currentEnv() === BeatEnv.PROD ? 1 : 0;
   }
 
   /** 调试签名证书判定（appProvisionType=debug）：release 包不显示调试入口 */
   private async checkDebugMode(): Promise<void> {
-    if (!SHOW_CLOUD_DEBUG) {
-      this.debugMode = false;
-      return;
-    }
     try {
       const info: bundleManager.BundleInfo = await bundleManager.getBundleInfoForSelf(
         bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
@@ -186,6 +188,27 @@ export struct AccountSheet {
     } catch (e) {
       this.debugMode = false;
     }
+  }
+
+  /** 调试后端环境 Select 选项 */
+  private dbgEnvOptions(): SelectOption[] {
+    const out: SelectOption[] = [];
+    AccountSheet.DBG_ENV_NAMES.forEach((n: string) => {
+      out.push({ value: n });
+    });
+    return out;
+  }
+
+  /** 调试切换后端环境（REMOTE=ngrok 转发 / PROD=正式服），清内存 Token 避免跨环境串用 */
+  private pickDebugEnv(idx: number): void {
+    if (idx === this.dbgEnvIdx) {
+      return;
+    }
+    this.dbgEnvIdx = idx;
+    BeatApiConfig.setEnvOverride(idx === 1 ? BeatEnv.PROD : BeatEnv.REMOTE);
+    BeatHttp.clearAccessToken();
+    this.onToast('已切换后端：' + AccountSheet.DBG_ENV_NAMES[idx] +
+      '（本次运行有效，登录态异常请重新登录）');
   }
 
   private sync(): void {
@@ -411,8 +434,22 @@ export struct AccountSheet {
       await BeatAuthApi.applyLogin(data);
       const nickname: string = this.store.account !== null
         ? this.store.account.nickname : '华为用户';
-      await this.store.pushNotification('登录成功', '欢迎，' + nickname +
-        '！可在下方开启云同步，同步新建的工时记录。');
+      // 登录后先向后端确认云同步同意状态（API-SYNC-04）：仅未开启时才提示可开启
+      let consented: boolean = this.store.syncConsented;
+      try {
+        const c: BeatSyncConsent = await BeatSyncApi.getConsent();
+        consented = c.consented;
+        await this.store.setSyncConsented(c.consented, c.consented ? c.currentPolicyVersion : '');
+      } catch (e) {
+        // 网络失败保持登录响应携带的同意状态
+      }
+      if (!consented) {
+        await this.store.pushNotification('登录成功', '欢迎，' + nickname +
+          '！可在下方开启云同步，同步新建的工时记录。');
+      } else {
+        await this.store.pushNotification('登录成功', '欢迎，' + nickname +
+          '！云同步已开启，工时记录将自动同步到云端。');
+      }
       this.sync();
       this.onStateChanged();
       this.onToast('登录成功');
@@ -743,7 +780,7 @@ export struct AccountSheet {
                 this.confirmClearCloud();
               })
             }
-            if (this.debugMode) {
+            if (this.debugMode && SHOW_CLOUD_DEBUG) {
               Divider().color(BeatTheme.BORDER)
               Row() {
                 Text('云端数据查询（调试）')
@@ -803,6 +840,38 @@ export struct AccountSheet {
             .onClick(() => {
               this.confirmDelete();
             })
+        }
+        if (this.debugMode) {
+          Column({ space: 6 }) {
+            Row() {
+              Text('调试后端环境')
+                .fontSize(14)
+                .fontColor(BeatTheme.TEXT)
+              Blank()
+              Select(this.dbgEnvOptions())
+                .selected(this.dbgEnvIdx)
+                .value(AccountSheet.DBG_ENV_NAMES[this.dbgEnvIdx])
+                .fontColor(BeatTheme.TEXT)
+                .font({ size: 13 })
+                .height(34)
+                .backgroundColor(BeatTheme.CARD)
+                .borderRadius(17)
+                .onSelect((index: number) => {
+                  this.pickDebugEnv(index);
+                })
+            }
+            .width('100%')
+            .height(44)
+            Text('仅调试证书可见：REMOTE 走 ngrok 隧道联调，PROD 连正式服务器；切换后本次运行内有效')
+              .fontSize(11)
+              .fontColor(BeatTheme.TEXT2)
+              .width('100%')
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 6, bottom: 12 })
+          .backgroundColor(BeatTheme.BG)
+          .borderRadius(14)
+          .alignItems(HorizontalAlign.Start)
         }
       }
       .width('100%')

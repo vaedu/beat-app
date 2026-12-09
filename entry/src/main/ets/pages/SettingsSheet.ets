@@ -67,6 +67,8 @@ export struct SettingsSheet {
   @StorageLink('beatDark') darkTheme: boolean = false;
 
   private store: BeatStore = BeatStore.getInstance();
+  /** 设置页滚动控制器：深色翻转经 if/else 重建页面后恢复滚动位置，避免跳回顶端 */
+  private themeScroller: Scroller = new Scroller();
 
   aboutToAppear(): void {
     this.syncFromStore();
@@ -205,6 +207,9 @@ export struct SettingsSheet {
    * 系统深色取 beatSysDark（启动初值/运行期由 onConfigurationUpdate 维护）：
    * 真机证实运行期 mediaquery prefers-color-scheme 为滞后值，不可直接读 */
   private applyEffectiveDark(): void {
+    // 深色翻转经 if/else 分支销毁重建 pageBody（新 Scroll 从 0 开始），
+    // 先记录当前滚动位置，重建完成后恢复，避免手动切深色时页面跳回顶端
+    const prevY: number = this.themeScroller.currentOffset().yOffset;
     const sd: boolean | undefined = AppStorage.get<boolean>('beatSysDark');
     const sysDark: boolean = sd === true;
     const dark: boolean = this.store.settings.followSystemDark ? sysDark : this.store.settings.darkMode;
@@ -219,6 +224,24 @@ export struct SettingsSheet {
       });
     }).catch(() => {
     });
+    this.restoreScrollAfterThemeFlip(prevY);
+  }
+
+  /** 深色翻转重建后恢复滚动位置（重渲染/布局异步完成，多帧重试至到位） */
+  private restoreScrollAfterThemeFlip(y: number): void {
+    if (y <= 0) {
+      return;
+    }
+    let tries: number = 0;
+    const timer: number = setInterval(() => {
+      tries++;
+      const cur: number = this.themeScroller.currentOffset().yOffset;
+      if (cur >= y - 1 || tries > 40) {
+        clearInterval(timer);
+        return;
+      }
+      this.themeScroller.scrollTo({ xOffset: 0, yOffset: y });
+    }, 32);
   }
 
   /** 选择振动幅度档位：立即保存并试震一次 */
@@ -480,7 +503,7 @@ export struct SettingsSheet {
   /** 页面主体：深色翻转时经 if/else 分支重建刷新配色 */
   @Builder
   pageBody() {
-    Scroll() {
+    Scroll(this.themeScroller) {
       Column({ space: 12 }) {
         this.headerBuilder()
         // 账号与同步
@@ -504,8 +527,8 @@ export struct SettingsSheet {
             this.onOpenAccount();
           })
           Text(this.accLogged ?
-            '云备份与多设备同步待后端接入后开放' :
-            '登录以云备份与多设备同步（当前为本地演示）')
+            '云备份与多设备同步已开放，点击上方管理账号开启' :
+            '登录华为账号后即可开启云备份与多设备同步')
             .fontSize(11)
             .fontColor(BeatTheme.TEXT2)
             .width('100%')
@@ -942,7 +965,7 @@ export struct SettingsSheet {
           this.actionRow('关于', BeatTheme.TEXT, () => {
             router.pushUrl({ url: 'pages/About' });
           })
-          Text('本地数据保存在设备数据库，可随时导出备份。账号与云同步将在后续版本提供。')
+          Text('本地数据保存在设备数据库，可随时导出备份。登录账号后可开启云同步，实现云备份与多设备同步。')
             .fontSize(11)
             .fontColor(BeatTheme.TEXT2)
             .width('100%')

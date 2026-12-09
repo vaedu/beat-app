@@ -31,7 +31,7 @@ import { util } from '@kit.ArkTS';
 import { BeatStore } from '../data/BeatStore';
 import { BeatTokenStore } from '../api/BeatTokenStore';
 import { BeatSyncApi } from '../api/BeatSyncApi';
-import { BeatApiError } from '../api/BeatHttp';
+import { BeatApiError, BeatApiErrMsg, BeatLocalErr } from '../api/BeatHttp';
 import {
   BeatSyncPushChange, BeatSyncPushReq, BeatSyncPushData, BeatSyncPushItemResult,
   BeatSyncWorkRecordPayload, BeatSyncSettingsPayload, BeatSyncPullData,
@@ -72,10 +72,13 @@ export class BeatSyncSummary {
   pulled: number = 0;
   /** Pull：跳过的变更条数（本地有未上传修改 / 已应用 / 未接入实体） */
   pullSkipped: number = 0;
+  /** 本轮推送/下载的请求级失败原因（网络异常等，手动同步结果提示用；空=无失败） */
+  lastError: string = '';
 }
 
 export class BeatSync {
-  private static running: boolean = false;
+  /** 在途同步轮（非空时后续触发复用同一轮，手动同步等待其完成并采用其结果，不再静默空跑） */
+  private static runningPromise: Promise<BeatSyncSummary> | null = null;
   private static timerId: number = -1;
   private static hooked: boolean = false;
   /** 初次上传（补录）执行中标志（防并发重入） */
@@ -112,16 +115,26 @@ export class BeatSync {
     if (!store.syncConsented) {
       return '云同步未开启，请先开启云同步';
     }
-    const s: BeatSyncSummary = await BeatSync.runGuarded();
+    // 手动同步：清零 pending 行的退避时间——之前推送失败的行在退避窗口内不到期，
+    // 不清零时点"立即同步"会无请求可发，表现为"推送无反应"
+    await store.syncForceDuePending();
+    let s: BeatSyncSummary = await BeatSync.runGuarded();
+    let after: BeatSyncQueueStats = await store.syncQueueCounts();
+    // 边缘场景：首轮可能合入已过推送循环的在途轮（其 syncDueBatch 早于本次强制到期），
+    // 刚清零退避的行未被推出——补跑一轮确保手动同步真正推送
+    if (s.synced === 0 && after.pending > 0 && !s.consentMissing && s.lastError.length === 0) {
+      await store.syncForceDuePending();
+      s = await BeatSync.runGuarded();
+      after = await store.syncQueueCounts();
+    }
     if (s.consentMissing) {
       return '云同步已被关闭（可能在其他设备），请重新开启云同步';
     }
-    const after: BeatSyncQueueStats = await store.syncQueueCounts();
     let msg: string = '同步完成：上传 ' + s.synced + ' 条';
     if (s.pulled > 0) {
       msg += '，下载 ' + s.pulled + ' 条';
     }
-    if (s.synced === 0 && s.pulled === 0) {
+    if (s.synced === 0 && s.pulled === 0 && s.lastError.length === 0) {
       msg += '，云端与本地均无新变更';
     }
     const waiting: number = after.pending + after.conflict;
@@ -138,19 +151,31 @@ export class BeatSync {
     if (s.pullSkipped > 0) {
       msg += '，' + s.pullSkipped + ' 条云端变更暂缓（本地有未上传修改）';
     }
+    if (s.lastError.length > 0) {
+      msg += '；' + s.lastError + '，未成功项稍后自动重试';
+    }
     return msg;
   }
 
-  private static async runGuarded(): Promise<BeatSyncSummary> {
-    if (BeatSync.running) {
-      return new BeatSyncSummary();
+  /** 同步互斥：已有在途同步轮时复用同一轮（等待其完成并采用其结果），不静默返回空结果 */
+  private static runGuarded(): Promise<BeatSyncSummary> {
+    const inflight: Promise<BeatSyncSummary> | null = BeatSync.runningPromise;
+    if (inflight !== null) {
+      return inflight;
     }
-    BeatSync.running = true;
-    try {
-      return await BeatSync.run();
-    } finally {
-      BeatSync.running = false;
-    }
+    const p: Promise<BeatSyncSummary> = BeatSync.run().catch((e: object) => {
+      // run() 未捕获异常（如本地库异常）：不向调用方抛出，手动/后台触发均安全落地
+      hilog.error(DOMAIN, TAG, 'sync run failed: %{public}s', JSON.stringify(e));
+      const fallback: BeatSyncSummary = new BeatSyncSummary();
+      fallback.lastError = '同步执行异常，请稍后重试';
+      return fallback;
+    }).finally(() => {
+      if (BeatSync.runningPromise === p) {
+        BeatSync.runningPromise = null;
+      }
+    });
+    BeatSync.runningPromise = p;
+    return p;
   }
 
   /**
@@ -252,7 +277,10 @@ export class BeatSync {
           break;
         }
       } catch (e) {
-        await BeatSync.handlePushError(e as BeatApiError, items, out);
+        // 非 BeatApiError（如响应解析异常）兜底为请求级失败，避免未分类异常走错重试分支
+        const err: BeatApiError = e instanceof BeatApiError ? e
+          : new BeatApiError(BeatLocalErr.NETWORK, '推送请求异常');
+        await BeatSync.handlePushError(err, items, out);
         break;
       }
     }
@@ -313,6 +341,7 @@ export class BeatSync {
         hilog.warn(DOMAIN, TAG,
           'pull 失败（code=%{public}d http=%{public}d msg=%{public}s），等待下一触发点重试',
           err.code, err.httpStatus, err.msg);
+        out.lastError = '下载失败：' + BeatApiErrMsg.of(err);
         break;
       }
       if (data.fullSyncRequired) {
@@ -653,11 +682,13 @@ export class BeatSync {
       // 幂等键与内容不一致 / 单次变更数超限：重组新批次重试
       await store.syncClearRequestIds(items);
       BeatSync.scheduleTimer(BASE_BACKOFF_MS);
+      out.lastError = '推送批次需重组重试';
       hilog.warn(DOMAIN, TAG, 'push %{public}d，重组批次后重试', err.code);
       return;
     }
     // 网络失败、超时、5xx 及其他错误：保留队列与 requestId，指数退避重试；
     // 超过最大自动重试次数后标记 failed（停止自动重试，手动"重试失败项"可复活）
+    out.lastError = '推送失败：' + BeatApiErrMsg.of(err);
     const now: number = Date.now();
     let minNext: number = MAX_BACKOFF_MS;
     let exhausted: number = 0;

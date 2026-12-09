@@ -14,8 +14,8 @@ export enum BeatEnv {
 }
 
 export class BeatApiConfig {
-  /** 当前使用的后端环境：联调切换处 */
-  static readonly ENV: BeatEnv = BeatEnv.PROD;
+  /** 当前使用的后端环境：默认联调环境 */
+  static readonly ENV: BeatEnv = BeatEnv.REMOTE;
 
   /** AGC 应用 Client ID（与 module.json5 中 client_id metadata 保持一致） */
   static readonly CLIENT_ID: string = '6917622401841386858';
@@ -26,8 +26,32 @@ export class BeatApiConfig {
     'PROD': 'https://bate.vaedu.top'
   };
 
+  /** 调试包运行时切换的环境（AppStorage 持有，本次运行内有效；未设置时用默认 ENV） */
+  static currentEnv(): BeatEnv {
+    const v: string | undefined = AppStorage.get<string>('beatApiEnvOverride');
+    if (v === 'REMOTE') {
+      return BeatEnv.REMOTE;
+    }
+    if (v === 'PROD') {
+      return BeatEnv.PROD;
+    }
+    if (v === 'LOCAL') {
+      return BeatEnv.LOCAL;
+    }
+    return BeatApiConfig.ENV;
+  }
+
+  /** 调试切换后端环境（账号管理页调试入口调用；传 null 恢复默认 ENV） */
+  static setEnvOverride(env: BeatEnv | null): void {
+    if (env === null) {
+      AppStorage.setOrCreate('beatApiEnvOverride', '');
+    } else {
+      AppStorage.setOrCreate('beatApiEnvOverride', env);
+    }
+  }
+
   static baseUrl(): string {
-    const url: string | undefined = BeatApiConfig.BASE_URLS[BeatApiConfig.ENV];
+    const url: string | undefined = BeatApiConfig.BASE_URLS[BeatApiConfig.currentEnv()];
     return url !== undefined ? url : 'http://localhost:8080';
   }
 
