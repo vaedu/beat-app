@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 工具箱（本期 5 项，对齐需求 TOOL-024~029，纯本地计算无后端接口）：
  * 加班工资 / 月薪反推时薪 / 工作日统计 / 工作性价比 / 到手工资
  */
@@ -43,7 +43,7 @@ export class BeatCities {
 
 /** 通用数字输入行（标签与输入框统一左右边距，两列等宽对齐） */
 @Component
-struct BeatNumField {
+export struct BeatNumField {
   label: string = '';
   @Prop text: string;
   onInput: (v: string) => void = (v: string) => {};
@@ -74,7 +74,7 @@ struct BeatNumField {
 
 /** 通用分组标题（工作性价比等字段密集页按维度分组） */
 @Component
-struct BeatGroupTitle {
+export struct BeatGroupTitle {
   title: string = '';
 
   build() {
@@ -94,7 +94,7 @@ struct BeatGroupTitle {
 }
 
 @Component
-struct BeatCalcButton {
+export struct BeatCalcButton {
   label: string = '计算';
   onRun: () => void = () => {};
 
@@ -113,7 +113,7 @@ struct BeatCalcButton {
 }
 
 @Component
-struct BeatResultText {
+export struct BeatResultText {
   @Prop content: string;
 
   build() {

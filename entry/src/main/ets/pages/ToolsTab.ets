@@ -8,6 +8,10 @@ import { BeatTheme } from '../utils/BeatTheme';
 import { BeatVibro } from '../utils/BeatVibro';
 import { BeatToolItem, BeatToolCatalog } from './ToolCatalog';
 import { OtTool, HourlyTool, WorkdaysTool, WorthTool, NetPayTool } from './ToolSheets';
+import { LengthTool, WeightTool, VolumeTool, SpeedTool, TimeTool, AreaTool, DataSizeTool, TemperatureTool } from './ToolUnits';
+import { CalculatorTool, RandomTool, BaseTool } from './ToolCalcSheets';
+import { DateDiffTool, CountdownTool, AgeTool, PomoTool } from './ToolDateSheets';
+import { BmiTool, BmrTool, DiscountTool, TipTool, PercentTool, TaxTool, LoanTool, WaterTool, CompoundTool, RentTool } from './ToolLifeSheets';
 
 const GRID_COLS: number = 3;
 const CARD_ROW_GAP: number = 10; // 卡片底部间距（与 margin.bottom 一致）
@@ -53,6 +57,15 @@ export struct ToolsTab {
     const list: BeatToolItem[] = [];
     order.forEach((id: string) => {
       if (hidden.indexOf(id) < 0) {
+        const item: BeatToolItem | null = BeatToolCatalog.byId(id);
+        if (item !== null) {
+          list.push(item);
+        }
+      }
+    });
+    // 目录升级：新增工具不在旧排序中时补到末尾，保证老用户也能看到新工具
+    BeatToolCatalog.defaultIds().forEach((id: string) => {
+      if (order.indexOf(id) < 0 && hidden.indexOf(id) < 0) {
         const item: BeatToolItem | null = BeatToolCatalog.byId(id);
         if (item !== null) {
           list.push(item);
@@ -376,6 +389,58 @@ export struct ToolsTab {
             WorthTool()
           } else if (this.activeId === 'netpay') {
             NetPayTool()
+          } else if (this.activeId === 'calculator') {
+            CalculatorTool()
+          } else if (this.activeId === 'length') {
+            LengthTool()
+          } else if (this.activeId === 'weight') {
+            WeightTool()
+          } else if (this.activeId === 'temperature') {
+            TemperatureTool()
+          } else if (this.activeId === 'volume') {
+            VolumeTool()
+          } else if (this.activeId === 'speed') {
+            SpeedTool()
+          } else if (this.activeId === 'timeUnit') {
+            TimeTool()
+          } else if (this.activeId === 'dateDiff') {
+            DateDiffTool()
+          } else if (this.activeId === 'countdown') {
+            CountdownTool()
+          } else if (this.activeId === 'bmi') {
+            BmiTool()
+          } else if (this.activeId === 'bmr') {
+            BmrTool()
+          } else if (this.activeId === 'discount') {
+            DiscountTool()
+          } else if (this.activeId === 'tip') {
+            TipTool()
+          } else if (this.activeId === 'percent') {
+            PercentTool()
+          } else if (this.activeId === 'tax') {
+            TaxTool()
+          } else if (this.activeId === 'loan') {
+            LoanTool()
+          } else if (this.activeId === 'random') {
+            RandomTool()
+          } else if (this.activeId === 'base') {
+            BaseTool()
+          } else if (this.activeId === 'pomo') {
+            PomoTool({ onToast: (msg: string): void => {
+              this.onToast(msg);
+            } })
+          } else if (this.activeId === 'area') {
+            AreaTool()
+          } else if (this.activeId === 'dataSize') {
+            DataSizeTool()
+          } else if (this.activeId === 'age') {
+            AgeTool()
+          } else if (this.activeId === 'water') {
+            WaterTool()
+          } else if (this.activeId === 'compound') {
+            CompoundTool()
+          } else if (this.activeId === 'rent') {
+            RentTool()
           }
           // 完成按钮紧跟内容区，避免与内容之间出现大片空白
           Button('完成')
