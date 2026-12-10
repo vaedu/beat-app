@@ -2,10 +2,12 @@
  * 工具箱二期 · 日期类工具（TOOL-008a 日期差 / TOOL-009a 倒计时 / TOOL-023a 年龄计算 / TOOL-020a 番茄钟）
  * 对齐 HTML 原型 bodyDateDiff / bodyCountdown / bodyAge / bodyPomo
  */
+import { common } from '@kit.AbilityKit';
 import { BeatFmt } from '../utils/BeatFormat';
 import { BeatTheme } from '../utils/BeatTheme';
 import { BeatVibro } from '../utils/BeatVibro';
 import { BeatStore } from '../data/BeatStore';
+import { BeatReminder } from '../service/BeatReminder';
 import { BeatNumField, BeatCalcButton, BeatResultText } from './ToolSheets';
 
 /* ==================== TOOL-008a 日期差 ==================== */
@@ -235,18 +237,21 @@ export struct PomoTool {
   @State running: boolean = false;
   @State mode: string = 'work';
   @State result: string = '';
+  /** 当前专注轮次是否已开始过（暂停中不重置剩余时间，未开始才允许输入同步倒计时） */
+  private started: boolean = false;
   private timerId: number = -1;
   private store: BeatStore = BeatStore.getInstance();
 
   aboutToDisappear(): void {
     this.stopTimer();
+    BeatReminder.cancelPomoNotification();
   }
 
   build() {
     Column({ space: 14 }) {
       Row({ space: 12 }) {
         BeatNumField({ label: '工作时长（分钟）', text: this.workMinText, onInput: (v: string): void => {
-          this.workMinText = v;
+          this.onWorkMinInput(v);
         } })
       }
       .width('100%')
@@ -261,7 +266,7 @@ export struct PomoTool {
         .backgroundColor(BeatTheme.PRIMARY_SOFT)
         .borderRadius(12)
 
-      Button(this.running ? '暂停' : (this.remainSec < this.workSec() && this.mode === 'work' && this.remainSec > 0 ? '继续' : '开始专注'))
+      Button(this.running ? '暂停' : (this.started && this.remainSec > 0 && this.mode === 'work' ? '继续' : '开始专注'))
         .width('100%')
         .height(44)
         .fontSize(15)
@@ -287,27 +292,64 @@ export struct PomoTool {
     .width('100%')
   }
 
+  /** 工作时长输入变化：未开始的新专注轮次同步倒计时显示（暂停中的轮次保持剩余时间） */
+  private onWorkMinInput(v: string): void {
+    this.workMinText = v;
+    if (!this.running && this.mode === 'work' && !this.started) {
+      const m: number = Number(v);
+      if (!Number.isNaN(m) && m >= 1) {
+        this.remainSec = Math.round(BeatFmt.clamp(m, 1, 240) * 60);
+      }
+    }
+  }
+
   private workSec(): number {
     const m: number = Number(this.workMinText);
     if (Number.isNaN(m) || m < 1) {
       return 25 * 60;
     }
-    return Math.round(m * 60);
+    return Math.round(BeatFmt.clamp(m, 1, 240) * 60);
   }
 
   private display(): string {
     return BeatFmt.pad2(Math.floor(this.remainSec / 60)) + ':' + BeatFmt.pad2(this.remainSec % 60);
   }
 
+  private pomoTitle(): string {
+    return this.mode === 'work' ? '番茄钟专注中' : '番茄钟休息中';
+  }
+
+  private pomoText(): string {
+    return (this.mode === 'work' ? '专注' : '休息') + '剩余 ' + this.display();
+  }
+
   private toggle(): void {
     if (this.running) {
       this.stopTimer();
+      // 暂停时清掉状态栏提醒，避免残留“专注中”误导
+      BeatReminder.cancelPomoNotification();
       return;
     }
     this.timerId = setInterval((): void => {
       this.tick();
     }, 1000);
     this.running = true;
+    this.started = true;
+    this.publishRunning();
+  }
+
+  /** 开始/继续：在状态栏发布专注提醒；通知未授权先请求授权（仅首次弹窗），被拒则降级为前台提示 */
+  private async publishRunning(): Promise<void> {
+    const enabled: boolean = await BeatReminder.isNotificationEnabled();
+    if (!enabled) {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      const granted: boolean = await BeatReminder.requestAuth(ctx);
+      if (!granted) {
+        this.onToast('通知未开启，状态栏将不显示专注提醒');
+        return;
+      }
+    }
+    BeatReminder.publishPomoNotification(this.pomoTitle(), this.pomoText());
   }
 
   private stopTimer(): void {
@@ -324,6 +366,10 @@ export struct PomoTool {
       this.finish();
       return;
     }
+    // 整分刷新状态栏通知中的剩余倒计时
+    if (this.remainSec % 60 === 0) {
+      BeatReminder.publishPomoNotification(this.pomoTitle(), this.pomoText());
+    }
   }
 
   private finish(): void {
@@ -334,18 +380,23 @@ export struct PomoTool {
       this.remainSec = 5 * 60;
       this.result = '专注时段完成，休息 5 分钟';
       this.onToast('专注时段完成，休息 5 分钟');
+      BeatReminder.publishPomoNotification('专注时段完成', '休息 5 分钟，起来活动一下吧');
     } else {
       this.mode = 'work';
       this.remainSec = this.workSec();
+      this.started = false;
       this.result = '休息结束，可开始下一个专注时段';
       this.onToast('休息结束，开始下一个专注时段');
+      BeatReminder.publishPomoNotification('休息结束', '可以开始下一个专注时段');
     }
   }
 
   private reset(): void {
     this.stopTimer();
     this.mode = 'work';
+    this.started = false;
     this.remainSec = this.workSec();
     this.result = '';
+    BeatReminder.cancelPomoNotification();
   }
 }

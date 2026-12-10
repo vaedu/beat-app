@@ -24,6 +24,8 @@ const BUNDLE_NAME = 'com.vaedu.bate';
 export const BEAT_REMINDER_URI = 'beat://timer-reminder';
 /** 代理提醒使用的通知 id（固定，便于识别与覆盖） */
 const REMINDER_NOTIFICATION_ID = 1001;
+/** 番茄钟进行中通知 id（普通通知，与代理提醒 1001 区分，专用覆盖/清除） */
+const POMO_NOTIFICATION_ID = 1002;
 
 export enum BeatReminderResult {
   /** 无需登记（提醒时长为 0 或已达到提醒时长） */
@@ -128,6 +130,36 @@ export class BeatReminder {
   /** 当前是否已登记后台提醒 */
   static async hasScheduled(): Promise<boolean> {
     return await BeatStore.getInstance().loadAgentReminderId() >= 0;
+  }
+
+  /** 发布/覆盖番茄钟通知（开始、整分刷新、完成时调用；通知未授权时静默失败） */
+  static async publishPomoNotification(title: string, text: string): Promise<void> {
+    const request: notificationManager.NotificationRequest = {
+      id: POMO_NOTIFICATION_ID,
+      content: {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: {
+          title: title,
+          text: text
+        }
+      }
+    };
+    try {
+      await notificationManager.publish(request);
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'publishPomoNotification %{public}d %{public}s', err.code, err.message);
+    }
+  }
+
+  /** 清除番茄钟通知（暂停/重置/组件销毁时调用） */
+  static async cancelPomoNotification(): Promise<void> {
+    try {
+      await notificationManager.cancel(POMO_NOTIFICATION_ID);
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'cancelPomoNotification %{public}d %{public}s', err.code, err.message);
+    }
   }
 
   /** 通知是否已授权 */
