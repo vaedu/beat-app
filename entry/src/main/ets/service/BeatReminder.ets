@@ -26,6 +26,8 @@ export const BEAT_REMINDER_URI = 'beat://timer-reminder';
 const REMINDER_NOTIFICATION_ID = 1001;
 /** 番茄钟进行中通知 id（普通通知，与代理提醒 1001 区分，专用覆盖/清除） */
 const POMO_NOTIFICATION_ID = 1002;
+/** 主页计时进行中通知 id（运行中每秒刷新已计时长与预计收入） */
+const TIMER_NOTIFICATION_ID = 1003;
 
 export enum BeatReminderResult {
   /** 无需登记（提醒时长为 0 或已达到提醒时长） */
@@ -159,6 +161,95 @@ export class BeatReminder {
     } catch (e) {
       const err: BusinessError = e as BusinessError;
       hilog.warn(DOMAIN, TAG, 'cancelPomoNotification %{public}d %{public}s', err.code, err.message);
+    }
+  }
+
+  /**
+   * 登记番茄钟完成时刻的代理提醒（TOOL-020a）：独立槽位（pomo_reminder_id），
+   * 与计时提醒互不影响；应用退后台被挂起/被杀后仍能在结束时刻收到完成提醒。
+   * ringSec > 0：到点响自定义铃声（rawfile/pomo_ring.wav）ringSec 秒并伴随振动（闹钟级，系统代理播放）；
+   * ringSec = 0：不响铃，仅通知栏展示（跟随内容资讯渠道静默）。
+   * 触发时使用番茄钟通知 id 1002，覆盖倒计时通知，无双重打扰。
+   */
+  static async schedulePomoReminder(triggerSec: number, title: string, content: string, ringSec: number): Promise<void> {
+    if (triggerSec <= 0) {
+      return;
+    }
+    await BeatReminder.cancelPomoReminder();
+    const req: reminderAgentManager.ReminderRequestTimer = {
+      reminderType: reminderAgentManager.ReminderType.REMINDER_TYPE_TIMER,
+      triggerTimeInSeconds: triggerSec,
+      title: title,
+      content: content,
+      expiredContent: '番茄钟提醒已结束',
+      notificationId: POMO_NOTIFICATION_ID,
+      // 内容资讯渠道：仅通知中心展示，无铃声/振动/横幅（响铃由 ringDuration+customRingUri 提供）
+      slotType: notificationManager.SlotType.CONTENT_INFORMATION,
+      // 0 = 跟随渠道（静默）；>0 = 响 customRingUri 自定义铃声指定秒数并伴随振动
+      ringDuration: ringSec > 0 ? Math.min(60, Math.round(ringSec)) : 0,
+      customRingUri: 'pomo_ring.wav',
+      tapDismissed: true,
+      wantAgent: {
+        pkgName: BUNDLE_NAME,
+        abilityName: 'EntryAbility',
+        uri: BEAT_REMINDER_URI
+      }
+    };
+    try {
+      const reminderId: number = await reminderAgentManager.publishReminder(req);
+      await BeatStore.getInstance().savePomoReminderId(reminderId);
+      hilog.info(DOMAIN, TAG, 'schedulePomoReminder ok, id=%{public}d', reminderId);
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'schedulePomoReminder %{public}d %{public}s', err.code, err.message);
+    }
+  }
+
+  /** 撤销番茄钟完成时刻的代理提醒（暂停/重置/阶段到点时调用） */
+  static async cancelPomoReminder(): Promise<void> {
+    const store: BeatStore = BeatStore.getInstance();
+    const reminderId: number = await store.loadPomoReminderId();
+    if (reminderId < 0) {
+      return;
+    }
+    await store.clearPomoReminderId();
+    try {
+      await reminderAgentManager.cancelReminder(reminderId);
+      hilog.info(DOMAIN, TAG, 'cancelPomoReminder ok, id=%{public}d', reminderId);
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      // 1700003 提醒不存在（已触发或已被系统清理）属正常情况
+      hilog.info(DOMAIN, TAG, 'cancelPomoReminder %{public}d %{public}s', err.code, err.message);
+    }
+  }
+
+  /** 发布/覆盖主页计时进行中通知（运行中每秒刷新；通知未授权时静默失败） */
+  static async publishTimerNotification(title: string, text: string): Promise<void> {
+    const request: notificationManager.NotificationRequest = {
+      id: TIMER_NOTIFICATION_ID,
+      content: {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: {
+          title: title,
+          text: text
+        }
+      }
+    };
+    try {
+      await notificationManager.publish(request);
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'publishTimerNotification %{public}d %{public}s', err.code, err.message);
+    }
+  }
+
+  /** 清除主页计时进行中通知（结束/他端结束时调用） */
+  static async cancelTimerNotification(): Promise<void> {
+    try {
+      await notificationManager.cancel(TIMER_NOTIFICATION_ID);
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'cancelTimerNotification %{public}d %{public}s', err.code, err.message);
     }
   }
 

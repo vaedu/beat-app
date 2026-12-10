@@ -17,6 +17,8 @@ import { BeatSync } from '../service/BeatSync';
 import { BeatSessionVerify } from '../service/BeatSessionVerify';
 import { BeatTimerSync } from '../service/BeatTimerSync';
 import { BeatMigration } from '../service/BeatMigration';
+import { BeatPomo } from '../service/BeatPomo';
+import { BeatPomoRing } from '../service/BeatPomoRing';
 import { TimerTab } from './TimerTab';
 import { CalendarTab } from './CalendarTab';
 import { StatsTab } from './StatsTab';
@@ -121,6 +123,10 @@ struct Index {
     this.onVersionChange();
     // 隐私同意由应用市场隐私托管承担，直接进入启动流程（欢迎页 / 引导 / 静默登录）
     await this.postPrivacyInit();
+    // 番茄钟（TOOL-020a）：启动即恢复计时与状态栏秒级通知，无需先打开工具面板；
+    // 响铃播放器注入上下文（完成响铃读取 rawfile 音频）
+    BeatPomoRing.init(getContext(this));
+    BeatPomo.getInstance().ensureRestored();
     this.inited = true;
     this.handleReminderClick();
   }

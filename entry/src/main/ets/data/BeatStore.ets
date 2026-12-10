@@ -3476,6 +3476,38 @@ export class BeatStore {
     await this.kvSet('agent_reminder_id', '');
   }
 
+  // ==================== 番茄钟状态 / 提醒 ID 持久化（TOOL-020a） ====================
+
+  async savePomoState(raw: string): Promise<void> {
+    await this.kvSet('pomo_state', raw);
+  }
+
+  async loadPomoState(): Promise<string | null> {
+    return await this.kvGet('pomo_state');
+  }
+
+  async clearPomoState(): Promise<void> {
+    await this.kvSet('pomo_state', '');
+  }
+
+  /** 番茄钟完成时刻代理提醒 ID（独立槽位，与计时提醒的 agent_reminder_id 互不影响） */
+  async savePomoReminderId(reminderId: number): Promise<void> {
+    await this.kvSet('pomo_reminder_id', reminderId.toString());
+  }
+
+  async loadPomoReminderId(): Promise<number> {
+    const raw: string | null = await this.kvGet('pomo_reminder_id');
+    if (raw === null || raw.length === 0) {
+      return -1;
+    }
+    const id: number = Number(raw);
+    return isNaN(id) ? -1 : id;
+  }
+
+  async clearPomoReminderId(): Promise<void> {
+    await this.kvSet('pomo_reminder_id', '');
+  }
+
   // ==================== 计时状态持久化 ====================
 
   async saveTimerState(st: BeatTimerState): Promise<void> {
