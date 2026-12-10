@@ -29,12 +29,12 @@
         "type": "HarmonyOS",
         "material": {
           "storeFile": "C:/Users/vaedu/Desktop/beat/config/bate.p12",
-          "storePassword": "000000170FF77523128831E0D598ECF9706C478003FFCD256F892974FB58AA422E99DC8DD8FCC4",
+          "storePassword": "000000174DEB51E6E9527D6261377A578769256A6575BF91822DCD67B648EB1E0795EB4FCA7A0C",
           "keyAlias": "bate",
-          "keyPassword": "00000017B2839FAA2ADF136045191E532E70B7FC9CA20B6B6E889180CA6FCA9A822F7FEB88BFA5",
+          "keyPassword": "00000017E11F4B7624AC6C8B9166876E7722C2CBA121C0D472848C1638266F4A73AC9707EAF7D3",
           "signAlg": "SHA256withECDSA",
-          "profile": "C:/Users/vaedu/Desktop/beat/config/bate-testDebug.p7b",
-          "certpath": "C:/Users/vaedu/Desktop/beat/config/bate.cer"
+          "profile": "C:/Users/vaedu/Desktop/beat/config/bateRelease.p7b",
+          "certpath": "C:/Users/vaedu/Desktop/beat/config/bate-release.cer"
         }
       }
     ]
