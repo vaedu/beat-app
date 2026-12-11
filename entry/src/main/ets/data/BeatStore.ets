@@ -3082,6 +3082,77 @@ export class BeatStore {
     return c;
   }
 
+  /**
+   * 单条通知标记已读：登录且已同意云同步时，未读的已同步目标达成通知 UPSERT 入队（同一事务）。
+   */
+  async markNotificationRead(id: number): Promise<void> {
+    let hit: BeatNotification | null = null;
+    for (let i = 0; i < this.notifications.length; i++) {
+      if (this.notifications[i].id === id) {
+        hit = this.notifications[i];
+        break;
+      }
+    }
+    if (hit === null || hit.read) {
+      return;
+    }
+    const n: BeatNotification = hit;
+    const now: number = Date.now();
+    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const needSync: boolean = syncOn && n.type === 'GOAL_ACHIEVED' && n.syncId.length > 0;
+    n.read = true;
+    n.updatedAt = now;
+    await this.withTx(async (): Promise<void> => {
+      const row: relationalStore.ValuesBucket = { 'read': 1, 'updated_at': now };
+      const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('notification');
+      pred.equalTo('id', id);
+      await this.db().update(row, pred);
+      if (needSync) {
+        await this.syncEnqueueEntityUpsert('NOTIFICATION', n.syncId,
+          JSON.stringify(BeatSyncMapper.buildNotificationPayload(n)), now);
+      }
+    });
+    if (needSync && this.onSyncEnqueued !== null) {
+      this.onSyncEnqueued();
+    }
+    this.bumpVersion();
+  }
+
+  /** 删除单条通知：登录且已同意云同步时先入队 DELETE（墓碑）再物理删（同一事务） */
+  async removeNotification(id: number): Promise<void> {
+    let hit: BeatNotification | null = null;
+    for (let i = 0; i < this.notifications.length; i++) {
+      if (this.notifications[i].id === id) {
+        hit = this.notifications[i];
+        break;
+      }
+    }
+    if (hit === null) {
+      return;
+    }
+    const n: BeatNotification = hit;
+    const syncOn: boolean = this.account !== null && this.syncConsented;
+    await this.withTx(async (): Promise<void> => {
+      if (syncOn && n.type === 'GOAL_ACHIEVED' && n.syncId.length > 0) {
+        await this.syncEnqueueEntityDelete('NOTIFICATION', n.syncId);
+      }
+      const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('notification');
+      pred.equalTo('id', id);
+      await this.db().delete(pred);
+    });
+    const next: BeatNotification[] = [];
+    this.notifications.forEach((x: BeatNotification) => {
+      if (x.id !== id) {
+        next.push(x);
+      }
+    });
+    this.notifications = next;
+    if (syncOn && this.onSyncEnqueued !== null) {
+      this.onSyncEnqueued();
+    }
+    this.bumpVersion();
+  }
+
   // ==================== 账号（后端已接入：华为账号登录态本地缓存） ====================
 
   private async loadAccountAndFlags(): Promise<void> {

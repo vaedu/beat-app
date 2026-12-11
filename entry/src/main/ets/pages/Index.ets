@@ -227,6 +227,19 @@ struct Index {
     this.toast('已全部标记为已读');
   }
 
+  /** 左滑操作：单条标记已读（已读时置灰不可点） */
+  private async markNotifRead(n: BeatNotification): Promise<void> {
+    await this.store.markNotificationRead(n.id);
+    this.onVersionChange();
+  }
+
+  /** 左滑操作：删除单条通知 */
+  private async removeNotif(n: BeatNotification): Promise<void> {
+    await this.store.removeNotification(n.id);
+    this.onVersionChange();
+    this.toast('通知已删除');
+  }
+
   private fmtNotifTime(t: number): string {
     const d: Date = new Date(t);
     return BeatFmt.fmtYmd(d) + ' ' + BeatFmt.fmtClock(t);
@@ -338,9 +351,9 @@ struct Index {
         .width('100%')
         .padding({ top: 40, bottom: 40 })
       } else {
-        Scroll() {
-          Column({ space: 10 }) {
-            ForEach(this.notifList, (n: BeatNotification) => {
+        List({ space: 10 }) {
+          ForEach(this.notifList, (n: BeatNotification) => {
+            ListItem() {
               Row({ space: 10 }) {
                 Column({ space: 3 }) {
                   Row({ space: 6 }) {
@@ -372,11 +385,18 @@ struct Index {
               .padding(12)
               .backgroundColor(BeatTheme.BG)
               .borderRadius(12)
-            }, (n: BeatNotification) => n.id.toString() + '-' + (n.read ? '1' : '0'))
-          }
-          .width('100%')
+            }
+            // 左滑划出「标为已读 / 删除」操作区（end：向左滑时从右侧划出）
+            .swipeAction({
+              end: (): void => {
+                this.notifSwipeEnd(n);
+              },
+              edgeEffect: SwipeEdgeEffect.Spring
+            })
+          }, (n: BeatNotification) => n.id.toString() + '-' + (n.read ? '1' : '0'))
         }
         .layoutWeight(1)
+        .width('100%')
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
       }
@@ -385,6 +405,36 @@ struct Index {
     .height('100%')
     .padding({ left: 20, right: 20, top: 16, bottom: 24 })
     .backgroundColor(BeatTheme.CARD)
+  }
+
+  /** 通知条目左滑划出的操作按钮：标为已读 / 删除 */
+  @Builder
+  notifSwipeEnd(n: BeatNotification) {
+    Row({ space: 8 }) {
+      Button(n.read ? '已读' : '标为已读')
+        .fontSize(13)
+        .height('100%')
+        .padding({ left: 14, right: 14 })
+        .fontColor(n.read ? BeatTheme.TEXT2 : BeatTheme.PRIMARY)
+        .backgroundColor(BeatTheme.PRIMARY_SOFT)
+        .borderRadius(12)
+        .enabled(!n.read)
+        .opacity(n.read ? 0.55 : 1)
+        .onClick(() => {
+          this.markNotifRead(n);
+        })
+      Button('删除')
+        .fontSize(13)
+        .height('100%')
+        .padding({ left: 14, right: 14 })
+        .fontColor(Color.White)
+        .backgroundColor(BeatTheme.RED)
+        .borderRadius(12)
+        .onClick(() => {
+          this.removeNotif(n);
+        })
+    }
+    .height('100%')
   }
 
   /** 顶部栏（沉浸式：避开状态栏安全区）；深色翻转时经 if/else 分支重建刷新配色 */

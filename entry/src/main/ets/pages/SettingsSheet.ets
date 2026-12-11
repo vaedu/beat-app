@@ -50,10 +50,10 @@ export struct SettingsSheet {
   @State calendarOn: boolean = true;
   @State motivIdx: number = 0;
   @State customMotiv: string = '';
-  @State toolsManageShow: boolean = false;
-  /** 隐私清单半模态：同一节点只能绑定一个 bindSheet，两个清单共用一个 Sheet，按模式切换内容 */
-  @State privacyShow: boolean = false;
-  @State privacyMode: string = 'collect';
+  /** 半模态：同一节点只能绑定一个 bindSheet，工具箱管理与两个隐私清单共用一个 Sheet，按 sheetMode 切换内容
+   * sheetMode：'tools' 工具箱管理 / 'collect' 个人信息收集清单 / 'share' 第三方信息共享清单 */
+  @State sheetShow: boolean = false;
+  @State sheetMode: string = 'tools';
   @State accLogged: boolean = false;
   @State accNickname: string = '未登录';
   @State accEmoji: string = '👤';
@@ -486,13 +486,7 @@ export struct SettingsSheet {
     }
     .width('100%')
     .height('100%')
-    .bindSheet($$this.toolsManageShow, this.toolsManageBuilder(), {
-      detents: [SheetSize.MEDIUM, SheetSize.LARGE],
-      dragBar: true,
-      showClose: true,
-      backgroundColor: this.darkTheme ? BeatTheme.CARD : BeatTheme.CARD
-    })
-    .bindSheet($$this.privacyShow, this.privacyListBuilder(), {
+    .bindSheet($$this.sheetShow, this.sheetBuilder(), {
       detents: [SheetSize.MEDIUM, SheetSize.LARGE],
       dragBar: true,
       showClose: true,
@@ -887,7 +881,8 @@ export struct SettingsSheet {
         Column({ space: 6 }) {
           this.sectionTitle('工具箱')
           this.actionRow('工具箱管理（恢复已删除工具）', BeatTheme.TEXT, () => {
-            this.toolsManageShow = true;
+            this.sheetMode = 'tools';
+            this.sheetShow = true;
           })
           Text('长按工具卡片可删除或拖动排序，已删除的工具可在此恢复')
             .fontSize(11)
@@ -986,28 +981,25 @@ export struct SettingsSheet {
     .backgroundColor(BeatTheme.BG)
   }
 
+  /** 半模态内容：按 sheetMode 切换（tools 工具箱管理 / collect 收集清单 / share 共享清单） */
   @Builder
-  toolsManageBuilder() {
-    ToolsManageSheet({
-      onToast: (msg: string) => {
-        this.onToast(msg);
-      }
-    })
-  }
-
-  /** 打开隐私清单 Sheet（mode：'collect' 收集清单 / 'share' 共享清单），先切内容再弹层 */
-  private openPrivacyList(mode: string): void {
-    this.privacyMode = mode;
-    this.privacyShow = true;
-  }
-
-  /** 隐私清单（个人信息收集 / 第三方信息共享，依据《隐私政策》整理），按 privacyMode 切换内容 */
-  @Builder
-  privacyListBuilder() {
-    if (this.privacyMode === 'share') {
+  sheetBuilder() {
+    if (this.sheetMode === 'tools') {
+      ToolsManageSheet({
+        onToast: (msg: string) => {
+          this.onToast(msg);
+        }
+      })
+    } else if (this.sheetMode === 'share') {
       PrivacyListSheet({ mode: 'share' })
     } else {
       PrivacyListSheet({ mode: 'collect' })
     }
+  }
+
+  /** 打开隐私清单 Sheet（mode：'collect' 收集清单 / 'share' 共享清单），先切内容再弹层 */
+  private openPrivacyList(mode: string): void {
+    this.sheetMode = mode;
+    this.sheetShow = true;
   }
 }

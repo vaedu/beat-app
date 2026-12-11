@@ -538,7 +538,8 @@ export struct ToolsTab {
           .padding({ top: 60 })
           .alignItems(HorizontalAlign.Center)
         } else {
-          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
+          // 交叉轴 Stretch：同一行卡片拉伸等高，底部对齐（字数少的卡片内部下方留白）
+          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Stretch }) {
             ForEach(this.visibleTools(), (t: BeatToolItem) => {
               this.toolCard(t)
             }, (t: BeatToolItem) => t.id)
