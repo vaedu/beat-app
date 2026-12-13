@@ -14,8 +14,8 @@ export enum BeatEnv {
 }
 
 export class BeatApiConfig {
-  /** 当前使用的后端环境：默认联调环境 */
-  static readonly ENV: BeatEnv = BeatEnv.PROD;
+  /** 当前使用的后端环境：默认联调环境（测试使用 ngrok 隧道地址） */
+  static readonly ENV: BeatEnv = BeatEnv.REMOTE;
 
   /** AGC 应用 Client ID（与 module.json5 中 client_id metadata 保持一致） */
   static readonly CLIENT_ID: string = '6917622401841386858';

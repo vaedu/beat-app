@@ -346,7 +346,7 @@ export struct ToolsTab {
     })
     .gesture(
       GestureGroup(GestureMode.Sequence,
-        LongPressGesture({ duration: 350 })
+        LongPressGesture({ duration: 500 })
           .onAction((e: GestureEvent) => {
             this.beginDrag(t);
           })

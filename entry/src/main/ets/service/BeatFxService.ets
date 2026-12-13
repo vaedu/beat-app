@@ -9,7 +9,8 @@
  */
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BeatStore } from '../data/BeatStore';
-import { BeatFxApi, BeatFxRateTable } from '../api/BeatFxApi';
+import { BeatFxApi, BeatFxRateTable, BeatFxConvertData, BeatFxConvertError } from '../api/BeatFxApi';
+import { BeatHttpCancel } from '../api/BeatHttp';
 import { BeatFxCurrencies } from '../model/BeatFxCurrency';
 
 const TAG: string = 'BeatFxService';
@@ -20,6 +21,10 @@ const FX_STALE_MS: number = 6 * 60 * 60 * 1000;
 const FX_SCALE: bigint = 1000000000000n;
 /** 有效数字上限：6 位（FR-008 显示 4~6 位） */
 const FX_SIG: number = 6;
+/** 后端换算结果内存缓存时长：60 秒 */
+const CONVERT_CACHE_MS: number = 60 * 1000;
+/** 429 未带 Retry-After 时的默认退避时长：60 秒 */
+const DEFAULT_RETRY_SEC: number = 60;
 
 /** 换算结果：ok 为 true 时 text 为换算结果（6 位有效数字定点格式化），否则 errMsg 为提示文案 */
 export class FxConvertResult {
@@ -28,11 +33,37 @@ export class FxConvertResult {
   errMsg: string = '';
 }
 
+/**
+ * 汇率换算（含后端接口）结果，供界面渲染：
+ * - ok=false 时 errMsg 为友好提示（如金额过小、暂不支持该币种）；
+ * - remote=true 表示使用后端结果，local=true 表示降级为本地交叉汇率；
+ * - cancelled=true 表示请求被更新的输入取消，调用方应丢弃。
+ */
+export class FxExchangeOutcome {
+  ok: boolean = false;
+  cancelled: boolean = false;
+  text: string = '';
+  errMsg: string = '';
+  remote: boolean = false;
+  local: boolean = false;
+  updatedAt: number = 0;
+}
+
+/** 换算结果内存缓存条目 */
+class FxConvertCacheEntry {
+  data: BeatFxConvertData = new BeatFxConvertData();
+  expiresAt: number = 0;
+}
+
 export class BeatFxService {
   /** 内存缓存（进程内单份） */
   private static memTable: BeatFxRateTable | null = null;
   /** 单飞：进行中的刷新 Promise（并发调用共享等待同一趟结果） */
   private static refreshingPromise: Promise<void> | null = null;
+  /** 后端换算结果内存缓存：键 from|to|amount，60 秒有效 */
+  private static convertCache: Map<string, FxConvertCacheEntry> = new Map<string, FxConvertCacheEntry>();
+  /** 429 退避截止时间（毫秒）；该时刻前不再请求后端，直接用本地交叉汇率 */
+  private static rateLimitUntil: number = 0;
 
   /** 读取缓存汇率表（内存优先，其次 kv；无缓存/解析失败返回 null） */
   static async getCachedTable(): Promise<BeatFxRateTable | null> {
@@ -126,6 +157,158 @@ export class BeatFxService {
     } catch (e) {
       hilog.warn(DOMAIN, TAG, '汇率表预取异常：%{public}s', JSON.stringify(e));
     }
+  }
+
+  // ==================== 后端换算（API-TOL-01）与降级 ====================
+
+  /**
+   * 汇率换算（TOOL-017a）：
+   * 1. 本地校验金额 > 0；同币种直接回显原金额，不请求后端；
+   * 2. 60 秒内存缓存命中直接返回；429 退避期内直接用本地交叉汇率；
+   * 3. 请求后端，成功用 data.result；
+   * 4. 失败按错误码降级：70001/10001/网络/其他 → 本地；70002 本地两币种都有 → 本地，
+   *    否则提示“暂不支持该币种”；70003 提示金额过小不降级；429 记录 Retry-After 后降级。
+   * 全程不自动重试；cancel 非空时请求可被中止，被取消返回 cancelled=true。
+   */
+  static async exchange(amount: string, from: string, to: string,
+    table: BeatFxRateTable | null, cancel: BeatHttpCancel | null): Promise<FxExchangeOutcome> {
+    const out: FxExchangeOutcome = new FxExchangeOutcome();
+    const amt: bigint | null = BeatFxService.parsePositive(amount);
+    if (amt === null) {
+      out.errMsg = '请输入大于 0 的金额';
+      return out;
+    }
+    if (from === to) {
+      out.ok = true;
+      out.text = amount;
+      return out;
+    }
+    const now: number = Date.now();
+    if (now < BeatFxService.rateLimitUntil) {
+      return BeatFxService.localFallback(amount, from, to, table);
+    }
+    const key: string = from + '|' + to + '|' + amount;
+    const cached: BeatFxConvertData | null = BeatFxService.cacheGet(key, now);
+    if (cached !== null) {
+      return BeatFxService.remoteOutcome(cached);
+    }
+    try {
+      const data: BeatFxConvertData = await BeatFxApi.fetchConvert(from, to, amount, cancel);
+      BeatFxService.cacheSet(key, data, Date.now());
+      return BeatFxService.remoteOutcome(data);
+    } catch (e) {
+      if (cancel !== null && cancel.cancelled) {
+        out.cancelled = true;
+        return out;
+      }
+      if (!(e instanceof BeatFxConvertError)) {
+        return BeatFxService.localFallback(amount, from, to, table);
+      }
+      const err: BeatFxConvertError = e;
+      const code: number = err.code;
+      if (code === 70003) {
+        out.errMsg = '金额过小，请输入更大的金额';
+        return out;
+      }
+      if (code === 60001) {
+        const sec: number = err.retryAfterSec > 0 ? err.retryAfterSec : DEFAULT_RETRY_SEC;
+        BeatFxService.rateLimitUntil = Date.now() + sec * 1000;
+        hilog.warn(DOMAIN, TAG, '换算接口限流，%{public}d 秒内改用本地交叉汇率', sec);
+        return BeatFxService.localFallback(amount, from, to, table);
+      }
+      if (code === 70002) {
+        if (table !== null && BeatFxService.hasRate(from, table) && BeatFxService.hasRate(to, table)) {
+          return BeatFxService.localFallback(amount, from, to, table);
+        }
+        out.errMsg = '暂不支持该币种';
+        return out;
+      }
+      if (code === 10001) {
+        hilog.warn(DOMAIN, TAG, '换算接口参数错误（10001），降级为本地交叉汇率');
+        return BeatFxService.localFallback(amount, from, to, table);
+      }
+      // 70001 / 网络错误 / 其他非 0 code：降级为本地交叉汇率
+      return BeatFxService.localFallback(amount, from, to, table);
+    }
+  }
+
+  /** 后端成功结果 → 界面结果 */
+  private static remoteOutcome(data: BeatFxConvertData): FxExchangeOutcome {
+    const out: FxExchangeOutcome = new FxExchangeOutcome();
+    out.ok = true;
+    out.text = data.result;
+    out.remote = true;
+    out.updatedAt = data.updatedAt > 0 ? data.updatedAt : Date.now();
+    return out;
+  }
+
+  /** 本地交叉汇率降级结果（无汇率表时给出就绪提示） */
+  private static localFallback(amount: string, from: string, to: string,
+    table: BeatFxRateTable | null): FxExchangeOutcome {
+    const out: FxExchangeOutcome = new FxExchangeOutcome();
+    if (table === null) {
+      out.errMsg = '汇率数据尚未就绪，请稍后再试';
+      return out;
+    }
+    const r: FxConvertResult = BeatFxService.convert(amount, from, to, table);
+    if (!r.ok) {
+      out.errMsg = r.errMsg;
+      return out;
+    }
+    out.ok = true;
+    out.text = r.text;
+    out.local = true;
+    out.updatedAt = table.updatedAt;
+    return out;
+  }
+
+  /** 60 秒内存缓存读取（过期即删除） */
+  private static cacheGet(key: string, now: number): BeatFxConvertData | null {
+    const entry: FxConvertCacheEntry | undefined = BeatFxService.convertCache.get(key);
+    if (entry === undefined) {
+      return null;
+    }
+    if (now >= entry.expiresAt) {
+      BeatFxService.convertCache.delete(key);
+      return null;
+    }
+    return entry.data;
+  }
+
+  /** 写入缓存并顺带清理过期条目 */
+  private static cacheSet(key: string, data: BeatFxConvertData, now: number): void {
+    BeatFxService.convertCache.forEach((v: FxConvertCacheEntry, k: string) => {
+      if (now >= v.expiresAt) {
+        BeatFxService.convertCache.delete(k);
+      }
+    });
+    const entry: FxConvertCacheEntry = new FxConvertCacheEntry();
+    entry.data = data;
+    entry.expiresAt = now + CONVERT_CACHE_MS;
+    BeatFxService.convertCache.set(key, entry);
+  }
+
+  /** 汇率表是否含该币种的有效汇率 */
+  private static hasRate(code: string, table: BeatFxRateTable): boolean {
+    return BeatFxService.rateOf(code, table) !== null;
+  }
+
+  /**
+   * “1 A ≈ x B”展示行：始终用本地交叉汇率计算，不依赖后端换算结果；
+   * 无汇率表或币种缺失时返回空串（界面隐藏该行）。
+   */
+  static unitRateLine(from: string, to: string, table: BeatFxRateTable | null): string {
+    if (table === null) {
+      return '';
+    }
+    if (from === to) {
+      return '1 ' + from + ' ≈ 1 ' + to;
+    }
+    const r: FxConvertResult = BeatFxService.convert('1', from, to, table);
+    if (!r.ok) {
+      return '';
+    }
+    return '1 ' + from + ' ≈ ' + r.text + ' ' + to;
   }
 
   // ==================== BigInt 定点换算（FR-007/FR-008） ====================

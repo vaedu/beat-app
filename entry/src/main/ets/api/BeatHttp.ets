@@ -18,11 +18,46 @@ const DOMAIN: number = 0x0001;
 export class BeatLocalErr {
   static readonly NETWORK: number = -1;
   static readonly HTTP_FAIL: number = -2;
+  static readonly CANCELLED: number = -3;
   static readonly USER_CANCEL: number = -100;
   static readonly NOT_LOGGED_IN: number = -101;
   static readonly APP_NOT_AUTHORIZED: number = -102;
   static readonly ACCOUNT_KIT_NETWORK: number = -103;
   static readonly ACCOUNT_KIT_FAIL: number = -104;
+}
+
+/** 可取消请求句柄：持有进行中的 HttpRequest，cancel() 主动 destroy 中止请求 */
+export class BeatHttpCancel {
+  cancelled: boolean = false;
+  private client: http.HttpRequest | null = null;
+
+  attach(c: http.HttpRequest): void {
+    this.client = c;
+  }
+
+  detach(): void {
+    this.client = null;
+  }
+
+  cancel(): void {
+    this.cancelled = true;
+    const c: http.HttpRequest | null = this.client;
+    this.client = null;
+    if (c !== null) {
+      try {
+        c.destroy();
+      } catch (e) {
+        // 请求已结束，忽略
+      }
+    }
+  }
+}
+
+/** 原始响应（非 2xx 不抛错，保留状态码/响应体/Retry-After 供调用方按 body.code 判定） */
+export class BeatHttpRawResp {
+  status: number = 0;
+  text: string = '';
+  retryAfterSec: number = 0;
 }
 
 /** 统一错误对象：code >= 0 为后端业务错误码，< 0 为本地错误 */
@@ -171,6 +206,92 @@ export class BeatHttp {
     } finally {
       client.destroy();
     }
+  }
+
+  /**
+   * 原始 GET 请求（用于需要读取响应头/自定义超时/可取消的公开接口）：
+   * - 非 2xx 不抛错，返回 status + 响应体文本 + Retry-After 秒数，由调用方先读 body.code；
+   * - 网络异常仍抛 BeatApiError(NETWORK)；
+   * - cancel 非空时登记 HttpRequest，调用方 cancel() 可中止请求（此时抛 BeatApiError(CANCELLED)）。
+   */
+  static async sendRaw(method: http.RequestMethod, path: string, needAuth: boolean,
+    apiPrefix: string, connectTimeout: number, readTimeout: number,
+    cancel: BeatHttpCancel | null): Promise<BeatHttpRawResp> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json; charset=utf-8',
+      'X-App-Version': '1.1.0'
+    };
+    if (needAuth && BeatHttp.accessToken.length > 0) {
+      headers['Authorization'] = 'Bearer ' + BeatHttp.accessToken;
+    }
+    const url: string = BeatApiConfig.baseUrl() + apiPrefix + path;
+    hilog.info(DOMAIN, TAG, 'HTTP 原始请求：%{public}s %{public}s', String(method), url);
+    const client: http.HttpRequest = http.createHttp();
+    if (cancel !== null) {
+      cancel.attach(client);
+    }
+    try {
+      const opts: http.HttpRequestOptions = {
+        method: method,
+        header: headers,
+        connectTimeout: connectTimeout,
+        readTimeout: readTimeout,
+        expectDataType: http.HttpDataType.STRING
+      };
+      const resp: http.HttpResponse = await client.request(url, opts);
+      const out: BeatHttpRawResp = new BeatHttpRawResp();
+      out.status = resp.responseCode;
+      out.text = typeof resp.result === 'string' ? resp.result : String(resp.result);
+      out.retryAfterSec = BeatHttp.retryAfterOf(resp.header);
+      hilog.info(DOMAIN, TAG, 'HTTP 原始响应：%{public}s → %{public}d', url, out.status);
+      return out;
+    } catch (e) {
+      if (cancel !== null && cancel.cancelled) {
+        throw new BeatApiError(BeatLocalErr.CANCELLED, '请求已取消');
+      }
+      const err: BusinessError = e as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'HTTP 原始请求网络异常：%{public}s err.code=%{public}d msg=%{public}s',
+        url, err.code, err.message);
+      throw new BeatApiError(BeatLocalErr.NETWORK, '网络异常：' + err.code + ' ' + err.message);
+    } finally {
+      if (cancel !== null) {
+        cancel.detach();
+      }
+      client.destroy();
+    }
+  }
+
+  /** 从响应头读取 Retry-After（秒）；缺失/非数字返回 0（键名大小写不敏感） */
+  private static retryAfterOf(header: Object): number {
+    try {
+      const h: Record<string, string> = header as Record<string, string>;
+      const keys: string[] = Object.keys(h);
+      for (let i = 0; i < keys.length; i++) {
+        if (keys[i].toLowerCase() === 'retry-after') {
+          return BeatHttp.parseLeadingInt(h[keys[i]]);
+        }
+      }
+    } catch (e) {
+      // 头解析失败按缺失处理
+    }
+    return 0;
+  }
+
+  /** 取字符串开头的连续数字（"60" / "60s" → 60；无数字返回 0） */
+  private static parseLeadingInt(v: string): number {
+    let digits: string = '';
+    for (let i = 0; i < v.length; i++) {
+      const ch: string = v.charAt(i);
+      if (ch >= '0' && ch <= '9') {
+        digits = digits + ch;
+      } else {
+        break;
+      }
+    }
+    if (digits.length === 0) {
+      return 0;
+    }
+    return Number(digits);
   }
 
   /** 非业务响应 -> BeatApiError（尽力提取业务错误码，保留响应体原文） */
