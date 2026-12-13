@@ -218,6 +218,16 @@ export class BeatStore {
     await this.db().insert('kv', row, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
   }
 
+  /** 公共 kv 文本读取（汇率表等本地缓存用；键不存在返回 null） */
+  async kvTextGet(key: string): Promise<string | null> {
+    return this.kvGet(key);
+  }
+
+  /** 公共 kv 文本写入（UPSERT 持久化） */
+  async kvTextSet(key: string, val: string): Promise<void> {
+    await this.kvSet(key, val);
+  }
+
   // ==================== 设置 ====================
 
   private async loadSettings(): Promise<void> {

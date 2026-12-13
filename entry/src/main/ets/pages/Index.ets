@@ -17,6 +17,7 @@ import { BeatSync } from '../service/BeatSync';
 import { BeatSessionVerify } from '../service/BeatSessionVerify';
 import { BeatTimerSync } from '../service/BeatTimerSync';
 import { BeatMigration } from '../service/BeatMigration';
+import { BeatFxService } from '../service/BeatFxService';
 import { TimerTab } from './TimerTab';
 import { CalendarTab } from './CalendarTab';
 import { StatsTab } from './StatsTab';
@@ -170,6 +171,8 @@ struct Index {
     });
     // 游客数据迁移：启动时静默恢复未完成的迁移任务（MIG-011，未登录/无状态时自然跳过）
     BeatMigration.resumeSilently();
+    // 汇率表启动预取（TOOL-017a）：后台静默刷新过期缓存，不阻塞启动、失败静默沿用缓存
+    BeatFxService.prefetch();
   }
 
   onVersionChange(): void {

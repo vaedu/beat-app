@@ -1,6 +1,6 @@
 /**
  * 统一 HTTP 层：
- * - URL = BeatApiConfig.baseUrl() + '/api/v1' + path
+ * - URL = BeatApiConfig.baseUrl() + apiPrefix + path（apiPrefix 默认 '/api/v1'，/api/v2 接口显式传入）
  * - 统一请求头：Content-Type / X-App-Version / Authorization Bearer
  * - 2xx 返回响应体文本，由上层按各自 Envelope 解析
  * - 非 2xx 解析统一包装提取业务错误码；网络异常归一为 BeatApiError（code < 0）
@@ -104,9 +104,12 @@ export class BeatHttp {
    * 发起请求，返回响应体文本。
    * 失败统一抛 BeatApiError（含后端业务错误码或本地错误码）。
    * extraHeaders：附加请求头（如 Idempotency-Key），覆盖同名默认头。
+   * apiPrefix：API 前缀，默认 '/api/v1'（既有调用零破坏）；传 '/api/v2' 时
+   * URL = baseUrl + '/api/v2' + path。
    */
   static async send(method: http.RequestMethod, path: string, body: string | null,
-    needAuth: boolean, extraHeaders: Record<string, string> | null = null): Promise<string> {
+    needAuth: boolean, extraHeaders: Record<string, string> | null = null,
+    apiPrefix: string = '/api/v1'): Promise<string> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json; charset=utf-8',
       'X-App-Version': '1.1.0'
@@ -120,7 +123,7 @@ export class BeatHttp {
         headers[k] = extraHeaders[k];
       });
     }
-    const url: string = BeatApiConfig.baseUrl() + '/api/v1' + path;
+    const url: string = BeatApiConfig.baseUrl() + apiPrefix + path;
     hilog.info(DOMAIN, TAG, 'HTTP 请求：%{public}s %{public}s（body %{public}d 字符，auth=%{public}s）',
       String(method), url, body === null ? 0 : body.length, String(needAuth));
     if (body !== null && body.length > 0) {

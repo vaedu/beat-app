@@ -1,6 +1,7 @@
 /**
  * 关于页（独立路由页，由「我的-其他-关于」router.pushUrl 进入）：
- * 顶部应用图标（圆角）+ 应用名 + 完整三位版本号（运行时读取 versionName），
+ * 顶部应用图标（圆角）+ 应用名 + 完整三位版本号（运行时读取 versionName）
+ * + 汇率数据来源标注（Frankfurter · ExchangeRate-API，次要色纯文字），
  * 底部隐私政策 / 用户协议并排显示（点击跳转对应链接）、ICP备案号（内容待填）
  */
 import { router } from '@kit.ArkUI';
@@ -79,6 +80,10 @@ struct AboutPage {
           .fontColor(BeatTheme.TEXT)
         Text('v' + this.versionName)
           .fontSize(13)
+          .fontColor(BeatTheme.TEXT2)
+        // 汇率数据来源标注（US5）：次要色纯文字，不链接不弹窗，随深浅色主题自适应
+        Text('汇率数据来源：Frankfurter · ExchangeRate-API')
+          .fontSize(11)
           .fontColor(BeatTheme.TEXT2)
       }
       .width('100%')

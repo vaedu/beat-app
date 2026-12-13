@@ -12,6 +12,7 @@ import { LengthTool, WeightTool, VolumeTool, SpeedTool, TimeTool, AreaTool, Data
 import { CalculatorTool, RandomTool, BaseTool } from './ToolCalcSheets';
 import { DateDiffTool, CountdownTool, AgeTool, PomoTool } from './ToolDateSheets';
 import { BmiTool, BmrTool, DiscountTool, TipTool, PercentTool, TaxTool, LoanTool, WaterTool, CompoundTool, RentTool } from './ToolLifeSheets';
+import { ExchangeTool } from './ToolFxSheet';
 
 const GRID_COLS: number = 3;
 const CARD_ROW_GAP: number = 10; // 卡片底部间距（与 margin.bottom 一致）
@@ -411,6 +412,8 @@ export struct ToolsTab {
             BmiTool()
           } else if (this.activeId === 'bmr') {
             BmrTool()
+          } else if (this.activeId === 'exchange') {
+            ExchangeTool()
           } else if (this.activeId === 'discount') {
             DiscountTool()
           } else if (this.activeId === 'tip') {

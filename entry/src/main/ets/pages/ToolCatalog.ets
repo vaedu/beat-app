@@ -18,7 +18,7 @@ export class BeatToolItem {
 }
 
 export class BeatToolCatalog {
-  /** 全部工具（默认顺序）：一期 5 项 + 二期 25 项（汇率换算 TOOL-017a 需第三方数据源，暂缓） */
+  /** 全部工具（默认顺序）：一期 5 项 + 二期 25 项 + 汇率换算 TOOL-017a */
   static list(): BeatToolItem[] {
     return [
       new BeatToolItem('ot', '加班工资', '正常+加班分段收入估算', '⏰'),
@@ -37,6 +37,7 @@ export class BeatToolCatalog {
       new BeatToolItem('countdown', '倒计时', '距目标日期剩余天数', '⏳'),
       new BeatToolItem('bmi', 'BMI 计算', '身高体重体质指数', '📊'),
       new BeatToolItem('bmr', '基础代谢', 'BMR 每日热量估算', '🔥'),
+      new BeatToolItem('exchange', '汇率换算', '159 种货币汇率速算', '💱'),
       new BeatToolItem('discount', '折扣计算', '原价折扣折后价', '🏷️'),
       new BeatToolItem('tip', '小费计算', '账单比例小费总计', '💵'),
       new BeatToolItem('percent', '百分比', '占比与数值换算', '💹'),
