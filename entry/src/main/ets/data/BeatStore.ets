@@ -3092,6 +3092,77 @@ export class BeatStore {
     return c;
   }
 
+  /**
+   * 单条通知标记已读：登录且已同意云同步时，未读的已同步目标达成通知 UPSERT 入队（同一事务）。
+   */
+  async markNotificationRead(id: number): Promise<void> {
+    let hit: BeatNotification | null = null;
+    for (let i = 0; i < this.notifications.length; i++) {
+      if (this.notifications[i].id === id) {
+        hit = this.notifications[i];
+        break;
+      }
+    }
+    if (hit === null || hit.read) {
+      return;
+    }
+    const n: BeatNotification = hit;
+    const now: number = Date.now();
+    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const needSync: boolean = syncOn && n.type === 'GOAL_ACHIEVED' && n.syncId.length > 0;
+    n.read = true;
+    n.updatedAt = now;
+    await this.withTx(async (): Promise<void> => {
+      const row: relationalStore.ValuesBucket = { 'read': 1, 'updated_at': now };
+      const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('notification');
+      pred.equalTo('id', id);
+      await this.db().update(row, pred);
+      if (needSync) {
+        await this.syncEnqueueEntityUpsert('NOTIFICATION', n.syncId,
+          JSON.stringify(BeatSyncMapper.buildNotificationPayload(n)), now);
+      }
+    });
+    if (needSync && this.onSyncEnqueued !== null) {
+      this.onSyncEnqueued();
+    }
+    this.bumpVersion();
+  }
+
+  /** 删除单条通知：登录且已同意云同步时先入队 DELETE（墓碑）再物理删（同一事务） */
+  async removeNotification(id: number): Promise<void> {
+    let hit: BeatNotification | null = null;
+    for (let i = 0; i < this.notifications.length; i++) {
+      if (this.notifications[i].id === id) {
+        hit = this.notifications[i];
+        break;
+      }
+    }
+    if (hit === null) {
+      return;
+    }
+    const n: BeatNotification = hit;
+    const syncOn: boolean = this.account !== null && this.syncConsented;
+    await this.withTx(async (): Promise<void> => {
+      if (syncOn && n.type === 'GOAL_ACHIEVED' && n.syncId.length > 0) {
+        await this.syncEnqueueEntityDelete('NOTIFICATION', n.syncId);
+      }
+      const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('notification');
+      pred.equalTo('id', id);
+      await this.db().delete(pred);
+    });
+    const next: BeatNotification[] = [];
+    this.notifications.forEach((x: BeatNotification) => {
+      if (x.id !== id) {
+        next.push(x);
+      }
+    });
+    this.notifications = next;
+    if (syncOn && this.onSyncEnqueued !== null) {
+      this.onSyncEnqueued();
+    }
+    this.bumpVersion();
+  }
+
   // ==================== 账号（后端已接入：华为账号登录态本地缓存） ====================
 
   private async loadAccountAndFlags(): Promise<void> {
@@ -3484,6 +3555,38 @@ export class BeatStore {
 
   async clearAgentReminderId(): Promise<void> {
     await this.kvSet('agent_reminder_id', '');
+  }
+
+  // ==================== 番茄钟状态 / 提醒 ID 持久化（TOOL-020a） ====================
+
+  async savePomoState(raw: string): Promise<void> {
+    await this.kvSet('pomo_state', raw);
+  }
+
+  async loadPomoState(): Promise<string | null> {
+    return await this.kvGet('pomo_state');
+  }
+
+  async clearPomoState(): Promise<void> {
+    await this.kvSet('pomo_state', '');
+  }
+
+  /** 番茄钟完成时刻代理提醒 ID（独立槽位，与计时提醒的 agent_reminder_id 互不影响） */
+  async savePomoReminderId(reminderId: number): Promise<void> {
+    await this.kvSet('pomo_reminder_id', reminderId.toString());
+  }
+
+  async loadPomoReminderId(): Promise<number> {
+    const raw: string | null = await this.kvGet('pomo_reminder_id');
+    if (raw === null || raw.length === 0) {
+      return -1;
+    }
+    const id: number = Number(raw);
+    return isNaN(id) ? -1 : id;
+  }
+
+  async clearPomoReminderId(): Promise<void> {
+    await this.kvSet('pomo_reminder_id', '');
   }
 
   // ==================== 计时状态持久化 ====================

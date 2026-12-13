@@ -17,7 +17,6 @@ import { BeatSync } from '../service/BeatSync';
 import { BeatSessionVerify } from '../service/BeatSessionVerify';
 import { BeatTimerSync } from '../service/BeatTimerSync';
 import { BeatMigration } from '../service/BeatMigration';
-import { BeatFxService } from '../service/BeatFxService';
 import { TimerTab } from './TimerTab';
 import { CalendarTab } from './CalendarTab';
 import { StatsTab } from './StatsTab';
@@ -122,6 +121,10 @@ struct Index {
     this.onVersionChange();
     // 隐私同意由应用市场隐私托管承担，直接进入启动流程（欢迎页 / 引导 / 静默登录）
     await this.postPrivacyInit();
+    // 番茄钟（TOOL-020a）：启动即恢复计时与状态栏秒级通知，无需先打开工具面板；
+    // 响铃播放器注入上下文（完成响铃读取 rawfile 音频）
+    BeatPomoRing.init(getContext(this));
+    BeatPomo.getInstance().ensureRestored();
     this.inited = true;
     this.handleReminderClick();
   }
@@ -222,6 +225,19 @@ struct Index {
     await this.store.markAllNotificationsRead();
     this.onVersionChange();
     this.toast('已全部标记为已读');
+  }
+
+  /** 左滑操作：单条标记已读（已读时置灰不可点） */
+  private async markNotifRead(n: BeatNotification): Promise<void> {
+    await this.store.markNotificationRead(n.id);
+    this.onVersionChange();
+  }
+
+  /** 左滑操作：删除单条通知 */
+  private async removeNotif(n: BeatNotification): Promise<void> {
+    await this.store.removeNotification(n.id);
+    this.onVersionChange();
+    this.toast('通知已删除');
   }
 
   private fmtNotifTime(t: number): string {
@@ -335,9 +351,9 @@ struct Index {
         .width('100%')
         .padding({ top: 40, bottom: 40 })
       } else {
-        Scroll() {
-          Column({ space: 10 }) {
-            ForEach(this.notifList, (n: BeatNotification) => {
+        List({ space: 10 }) {
+          ForEach(this.notifList, (n: BeatNotification) => {
+            ListItem() {
               Row({ space: 10 }) {
                 Column({ space: 3 }) {
                   Row({ space: 6 }) {
@@ -369,11 +385,18 @@ struct Index {
               .padding(12)
               .backgroundColor(BeatTheme.BG)
               .borderRadius(12)
-            }, (n: BeatNotification) => n.id.toString() + '-' + (n.read ? '1' : '0'))
-          }
-          .width('100%')
+            }
+            // 左滑划出「标为已读 / 删除」操作区（end：向左滑时从右侧划出）
+            .swipeAction({
+              end: (): void => {
+                this.notifSwipeEnd(n);
+              },
+              edgeEffect: SwipeEdgeEffect.Spring
+            })
+          }, (n: BeatNotification) => n.id.toString() + '-' + (n.read ? '1' : '0'))
         }
         .layoutWeight(1)
+        .width('100%')
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring)
       }
@@ -382,6 +405,36 @@ struct Index {
     .height('100%')
     .padding({ left: 20, right: 20, top: 16, bottom: 24 })
     .backgroundColor(BeatTheme.CARD)
+  }
+
+  /** 通知条目左滑划出的操作按钮：标为已读 / 删除 */
+  @Builder
+  notifSwipeEnd(n: BeatNotification) {
+    Row({ space: 8 }) {
+      Button(n.read ? '已读' : '标为已读')
+        .fontSize(13)
+        .height('100%')
+        .padding({ left: 14, right: 14 })
+        .fontColor(n.read ? BeatTheme.TEXT2 : BeatTheme.PRIMARY)
+        .backgroundColor(BeatTheme.PRIMARY_SOFT)
+        .borderRadius(12)
+        .enabled(!n.read)
+        .opacity(n.read ? 0.55 : 1)
+        .onClick(() => {
+          this.markNotifRead(n);
+        })
+      Button('删除')
+        .fontSize(13)
+        .height('100%')
+        .padding({ left: 14, right: 14 })
+        .fontColor(Color.White)
+        .backgroundColor(BeatTheme.RED)
+        .borderRadius(12)
+        .onClick(() => {
+          this.removeNotif(n);
+        })
+    }
+    .height('100%')
   }
 
   /** 顶部栏（沉浸式：避开状态栏安全区）；深色翻转时经 if/else 分支重建刷新配色 */

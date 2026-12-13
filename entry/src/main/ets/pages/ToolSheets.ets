@@ -432,6 +432,7 @@ export struct WorthTool {
   @State hoursPerDay: string = '8';
   @State daysPerWeek: string = '5';
   @State commute: string = '0';
+  @State commuteCost: string = '0';
   @State result: string = '';
 
   build() {
@@ -495,6 +496,9 @@ export struct WorthTool {
           BeatNumField({ label: '每日往返通勤（分钟）', text: this.commute, onInput: (v: string): void => {
             this.commute = v;
           } })
+          BeatNumField({ label: '每日通勤费用（元）', text: this.commuteCost, onInput: (v: string): void => {
+            this.commuteCost = v;
+          } })
         }
         .width('100%')
       }
@@ -530,6 +534,11 @@ export struct WorthTool {
     const h: number = Number(this.hoursPerDay);
     const days: number = Number(this.daysPerWeek);
     const commute: number = Number(this.commute);
+    // 通勤费用为负数时按 0 处理（输入框允许输入负号）
+    let commuteCost: number = Number(this.commuteCost);
+    if (isNaN(commuteCost) || commuteCost < 0) {
+      commuteCost = 0;
+    }
     if (pay <= 0 || h <= 0 || days <= 0) {
       this.result = '请填写收入、工时与工作天数';
       return;
@@ -537,8 +546,11 @@ export struct WorthTool {
     const monthH: number = h * days * 52 / 12;
     // 附录 E.1：输入为“每日往返通勤分钟”，不再乘 2（修正原型重复计算）
     const monthCommuteH: number = commute * days * 52 / 12 / 60;
+    const monthCommuteCost: number = commuteCost * days * 52 / 12;
     const rate: number = pay / monthH;
-    const realRate: number = monthCommuteH > 0 ? pay / (monthH + monthCommuteH) : rate;
+    // 含通勤口径：到手收入先扣月通勤费用，分母加上通勤时长
+    const realRate: number = (monthCommuteH > 0 || monthCommuteCost > 0) ?
+      (pay - monthCommuteCost) / (monthH + monthCommuteH) : rate;
     let score: string = '';
     let verdict: string = '';
     if (realRate >= 50) {
@@ -561,8 +573,11 @@ export struct WorthTool {
     if (monthCommuteH > 0) {
       out += '，月通勤 ' + monthCommuteH.toFixed(1) + ' 小时';
     }
+    if (monthCommuteCost > 0) {
+      out += '，月通勤费用 ' + BeatFmt.money(monthCommuteCost);
+    }
     out += '\n工作时薪 ' + BeatFmt.money(rate) + '/小时';
-    if (monthCommuteH > 0) {
+    if (monthCommuteH > 0 || monthCommuteCost > 0) {
       out += '\n含通勤实际时薪 ' + BeatFmt.money(realRate) + '/小时';
     }
     if (this.cityIdx > 0) {

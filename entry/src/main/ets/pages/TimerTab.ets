@@ -65,6 +65,8 @@ export struct TimerTab {
   private opInFlight: boolean = false;
   /** 他端结束多计时间待决弹窗已展示（防重复弹窗） */
   private remoteEndPromptShown: boolean = false;
+  /** 状态栏运行通知上次发布秒（秒级节流，tick 250ms 触发） */
+  private lastNotifySec: number = -1;
 
   aboutToAppear(): void {
     this.restore();
@@ -228,6 +230,8 @@ export struct TimerTab {
       this.store.activeTimer = null;
       this.stopTick();
       BeatReminder.cancel();
+      BeatReminder.cancelTimerNotification();
+      this.lastNotifySec = -1;
       this.refreshAll();
     }
     this.promptRemoteEndPending().catch(() => {
@@ -413,6 +417,24 @@ export struct TimerTab {
     this.refreshEstimate();
     this.refreshToday();
     this.syncActive();
+    this.notifyProgress();
+  }
+
+  /** 计时运行中：状态栏通知秒级刷新，时长显示分钟级（向下取整，不四舍五入） */
+  private notifyProgress(): void {
+    const sec: number = Math.floor(Date.now() / 1000);
+    if (sec === this.lastNotifySec) {
+      return;
+    }
+    this.lastNotifySec = sec;
+    BeatReminder.publishTimerNotification('计时进行中',
+      '已计 ' + this.fmtMin(this.elapsedMs) + ' · 本段预计 ' + this.estimateStr);
+  }
+
+  /** 计时分钟文案：不足 1 分钟显示“小于 1 分钟”，其余向下取整（1:00~1:59 都算 1 分钟） */
+  private fmtMin(ms: number): string {
+    const min: number = Math.floor(ms / 60000);
+    return min < 1 ? '小于 1 分钟' : min + ' 分钟';
   }
 
   private async startTimer(): Promise<void> {
@@ -591,6 +613,8 @@ export struct TimerTab {
     this.stopTick();
     this.store.clearTimerState();
     BeatReminder.cancel();
+    BeatReminder.cancelTimerNotification();
+    this.lastNotifySec = -1;
     this.refreshAll();
   }
 
@@ -642,6 +666,9 @@ export struct TimerTab {
     this.paused = true;
     // 暂停：撤销后台提醒，继续时按剩余时间重排（TMR-022）
     BeatReminder.cancel();
+    // 状态栏通知切换为已暂停（保留成果可见），继续后恢复秒级刷新
+    this.lastNotifySec = -1;
+    BeatReminder.publishTimerNotification('计时已暂停', '已计 ' + this.fmtMin(this.elapsedMs) + '，可继续或结束');
     this.stopTick();
     this.persist();
     this.refreshAll();
@@ -747,8 +774,10 @@ export struct TimerTab {
       this.alertFired = false;
       this.store.activeTimer = null;
       await this.store.clearTimerState();
-      // 结束：撤销后台提醒（TMR-022）
+      // 结束：撤销后台提醒（TMR-022），清除状态栏运行通知
       await BeatReminder.cancel();
+      await BeatReminder.cancelTimerNotification();
+      this.lastNotifySec = -1;
       this.stopTick();
       this.refreshAll();
       this.onToast(result === 'OFFLINE' ? '工时已归档，联网后同步' : '工时已归档');

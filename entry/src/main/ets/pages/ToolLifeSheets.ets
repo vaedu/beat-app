@@ -76,7 +76,7 @@ export struct BmrTool {
               .fontSize(14)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.sexMale ? Color.White : BeatTheme.TEXT)
-              .height(40)
+              .height(44)
               .layoutWeight(1)
               .textAlign(TextAlign.Center)
               .backgroundColor(this.sexMale ? BeatTheme.PRIMARY : BeatTheme.BG)
@@ -88,7 +88,7 @@ export struct BmrTool {
               .fontSize(14)
               .fontWeight(FontWeight.Medium)
               .fontColor(!this.sexMale ? Color.White : BeatTheme.TEXT)
-              .height(40)
+              .height(44)
               .layoutWeight(1)
               .textAlign(TextAlign.Center)
               .backgroundColor(!this.sexMale ? BeatTheme.PRIMARY : BeatTheme.BG)
@@ -102,13 +102,9 @@ export struct BmrTool {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
 
-        Column({ space: 8 }) {
-          BeatNumField({ label: '年龄', text: this.ageText, onInput: (v: string): void => {
-            this.ageText = v;
-          } })
-        }
-        .alignItems(HorizontalAlign.Start)
-        .layoutWeight(1)
+        BeatNumField({ label: '年龄', text: this.ageText, onInput: (v: string): void => {
+          this.ageText = v;
+        } })
       }
       .width('100%')
       Row({ space: 12 }) {

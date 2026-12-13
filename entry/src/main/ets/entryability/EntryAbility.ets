@@ -7,6 +7,7 @@ import { BeatStore } from '../data/BeatStore';
 import { BeatSync } from '../service/BeatSync';
 import { BeatTimerSync } from '../service/BeatTimerSync';
 import { BeatMigration } from '../service/BeatMigration';
+import { BeatPomo } from '../service/BeatPomo';
 
 const DOMAIN = 0x0000;
 
@@ -157,6 +158,8 @@ export default class EntryAbility extends UIAbility {
   onForeground(): void {
     // Ability has brought to foreground
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onForeground');
+    // 番茄钟前台标记：前台完成走应用内响铃，后台完成交由代理提醒系统响铃
+    BeatPomo.getInstance().setForeground(true);
     // 回前台补推待同步队列（未初始化/未登录时同步循环自然退出）
     BeatSync.scheduleNow();
     // 回前台补报待补报计时操作（TMR-02 ~ 06；无待补报/未登录时循环自然退出）
@@ -170,5 +173,6 @@ export default class EntryAbility extends UIAbility {
   onBackground(): void {
     // Ability has back to background
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onBackground');
+    BeatPomo.getInstance().setForeground(false);
   }
 }

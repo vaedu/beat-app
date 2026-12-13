@@ -15,7 +15,7 @@ export enum BeatEnv {
 
 export class BeatApiConfig {
   /** 当前使用的后端环境：默认联调环境 */
-  static readonly ENV: BeatEnv = BeatEnv.REMOTE;
+  static readonly ENV: BeatEnv = BeatEnv.PROD;
 
   /** AGC 应用 Client ID（与 module.json5 中 client_id metadata 保持一致） */
   static readonly CLIENT_ID: string = '6917622401841386858';

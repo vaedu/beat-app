@@ -2,11 +2,13 @@
  * 工具箱二期 · 日期类工具（TOOL-008a 日期差 / TOOL-009a 倒计时 / TOOL-023a 年龄计算 / TOOL-020a 番茄钟）
  * 对齐 HTML 原型 bodyDateDiff / bodyCountdown / bodyAge / bodyPomo
  */
+import { common } from '@kit.AbilityKit';
 import { BeatFmt } from '../utils/BeatFormat';
 import { BeatTheme } from '../utils/BeatTheme';
-import { BeatVibro } from '../utils/BeatVibro';
-import { BeatStore } from '../data/BeatStore';
-import { BeatNumField, BeatCalcButton, BeatResultText } from './ToolSheets';
+import { BeatReminder } from '../service/BeatReminder';
+import { BeatPomo } from '../service/BeatPomo';
+import { BeatPomoRing } from '../service/BeatPomoRing';
+import { BeatNumField, BeatGroupTitle, BeatCalcButton, BeatResultText } from './ToolSheets';
 
 /* ==================== TOOL-008a 日期差 ==================== */
 @Component
@@ -235,18 +237,39 @@ export struct PomoTool {
   @State running: boolean = false;
   @State mode: string = 'work';
   @State result: string = '';
-  private timerId: number = -1;
-  private store: BeatStore = BeatStore.getInstance();
+  /** 完成提醒设置（响铃开关 / 响铃时长秒 / 振动开关，均为独立设置） */
+  @State ringOn: boolean = true;
+  @State ringSec: number = 10;
+  @State vibOn: boolean = true;
+  /** 当前正在响铃（显示「关闭响铃」按钮） */
+  @State ringing: boolean = false;
+  private pomo: BeatPomo = BeatPomo.getInstance();
 
+  aboutToAppear(): void {
+    // 绑定服务回调（秒级刷新 + 完成提示）；面板关闭仅解绑，不停止计时
+    this.pomo.attach((): void => {
+      this.syncFromService();
+    }, (msg: string): void => {
+      this.onToast(msg);
+    });
+    this.syncFromService();
+    this.pomo.ensureRestored().then((): void => {
+      this.workMinText = String(Math.round(this.pomo.workSec / 60));
+      this.syncFromService();
+    }).catch(() => {
+    });
+  }
+
+  /** 面板关闭：仅解绑监听，计时由 BeatPomo 单例继续（状态栏通知秒级同步不中断） */
   aboutToDisappear(): void {
-    this.stopTimer();
+    this.pomo.detach();
   }
 
   build() {
     Column({ space: 14 }) {
       Row({ space: 12 }) {
         BeatNumField({ label: '工作时长（分钟）', text: this.workMinText, onInput: (v: string): void => {
-          this.workMinText = v;
+          this.onWorkMinInput(v);
         } })
       }
       .width('100%')
@@ -261,7 +284,7 @@ export struct PomoTool {
         .backgroundColor(BeatTheme.PRIMARY_SOFT)
         .borderRadius(12)
 
-      Button(this.running ? '暂停' : (this.remainSec < this.workSec() && this.mode === 'work' && this.remainSec > 0 ? '继续' : '开始专注'))
+      Button(this.running ? '暂停' : this.startLabel())
         .width('100%')
         .height(44)
         .fontSize(15)
@@ -269,8 +292,37 @@ export struct PomoTool {
         .backgroundColor(BeatTheme.PRIMARY)
         .borderRadius(12)
         .onClick(() => {
-          this.toggle();
+          this.onToggle();
         })
+      if (this.mode === 'work' && this.running) {
+        Button('结束专注（本段作废）')
+          .width('100%')
+          .height(40)
+          .fontSize(14)
+          .fontColor(BeatTheme.TEXT)
+          .backgroundColor(BeatTheme.BG)
+          .borderRadius(12)
+          .onClick(() => {
+            this.pomo.abandon();
+          })
+      }
+      if (this.ringing) {
+        Button('关闭响铃')
+          .width('100%')
+          .height(40)
+          .fontSize(14)
+          .fontColor(BeatTheme.TEXT)
+          .backgroundColor(BeatTheme.BG)
+          .borderRadius(12)
+        .onClick(() => {
+          BeatPomoRing.stop();
+          // 代理提醒响铃（后台完成）：撤销提醒与通知停止系统响铃
+          if (this.pomo.isSystemRinging()) {
+            this.pomo.stopSystemRing();
+          }
+          this.ringing = false;
+        })
+      }
       Button('重置')
         .width('100%')
         .height(40)
@@ -279,73 +331,116 @@ export struct PomoTool {
         .backgroundColor(BeatTheme.BG)
         .borderRadius(12)
         .onClick(() => {
-          this.reset();
+          this.pomo.reset();
         })
+
+      BeatGroupTitle({ title: '完成提醒设置' })
+      Row() {
+        Text('完成时响铃')
+          .fontSize(14)
+          .fontColor(BeatTheme.TEXT)
+        Blank()
+        Toggle({ type: ToggleType.Switch, isOn: this.ringOn })
+          .selectedColor(BeatTheme.PRIMARY)
+          .switchStyle({ unselectedColor: BeatTheme.SWITCH_TRACK_OFF, pointColor: BeatTheme.SWITCH_POINT })
+          .onChange((value: boolean) => {
+            this.ringOn = value;
+            this.pomo.setRing(value);
+          })
+      }
+      .width('100%')
+      .height(36)
+      if (this.ringOn) {
+        Row() {
+          Text('响铃时长')
+            .fontSize(14)
+            .fontColor(BeatTheme.TEXT)
+          Blank()
+          Text(this.ringSec + ' 秒')
+            .fontSize(14)
+            .fontColor(BeatTheme.PRIMARY)
+        }
+        .width('100%')
+        Slider({ value: this.ringSec, min: 1, max: 60, step: 1, style: SliderStyle.OutSet })
+          .width('100%')
+          .blockColor(BeatTheme.PRIMARY)
+          .selectedColor(BeatTheme.PRIMARY)
+          .trackColor(BeatTheme.BG)
+          .onChange((value: number, mode: SliderChangeMode) => {
+            const sec: number = Math.round(value);
+            if (sec !== this.ringSec) {
+              this.ringSec = sec;
+              this.pomo.setRingSec(sec);
+            }
+          })
+      }
+      Row() {
+        Text('完成时振动（仅前台生效）')
+          .fontSize(14)
+          .fontColor(BeatTheme.TEXT)
+        Blank()
+        Toggle({ type: ToggleType.Switch, isOn: this.vibOn })
+          .selectedColor(BeatTheme.PRIMARY)
+          .switchStyle({ unselectedColor: BeatTheme.SWITCH_TRACK_OFF, pointColor: BeatTheme.SWITCH_POINT })
+          .onChange((value: boolean) => {
+            this.vibOn = value;
+            this.pomo.setVib(value);
+          })
+      }
+      .width('100%')
+      .height(36)
       BeatResultText({ content: this.result })
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')
   }
 
-  private workSec(): number {
-    const m: number = Number(this.workMinText);
+  /** 工作时长输入变化：交给服务处理（未开始的新专注轮次才同步倒计时） */
+  private onWorkMinInput(v: string): void {
+    this.workMinText = v;
+    const m: number = Number(v);
     if (Number.isNaN(m) || m < 1) {
-      return 25 * 60;
+      return;
     }
-    return Math.round(m * 60);
+    this.pomo.setWorkMin(m);
+    this.syncFromService();
+  }
+
+  /** 开始前请求通知授权（仅首次弹窗）；拒绝则降级为无状态栏提醒，计时照常 */
+  private async onToggle(): Promise<void> {
+    if (!this.pomo.running) {
+      const enabled: boolean = await BeatReminder.isNotificationEnabled();
+      if (!enabled) {
+        const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+        const granted: boolean = await BeatReminder.requestAuth(ctx);
+        if (!granted) {
+          this.onToast('通知未开启，状态栏将不显示专注提醒');
+        }
+      }
+    }
+    this.pomo.toggle();
+  }
+
+  private startLabel(): string {
+    if (this.mode === 'break') {
+      return this.remainSec > 0 && this.remainSec < 5 * 60 ? '继续休息' : '开始休息';
+    }
+    return this.remainSec > 0 && this.remainSec < this.pomo.workSec ? '继续专注' : '开始专注';
   }
 
   private display(): string {
     return BeatFmt.pad2(Math.floor(this.remainSec / 60)) + ':' + BeatFmt.pad2(this.remainSec % 60);
   }
 
-  private toggle(): void {
-    if (this.running) {
-      this.stopTimer();
-      return;
-    }
-    this.timerId = setInterval((): void => {
-      this.tick();
-    }, 1000);
-    this.running = true;
-  }
-
-  private stopTimer(): void {
-    if (this.timerId >= 0) {
-      clearInterval(this.timerId);
-      this.timerId = -1;
-    }
-    this.running = false;
-  }
-
-  private tick(): void {
-    this.remainSec--;
-    if (this.remainSec <= 0) {
-      this.finish();
-      return;
-    }
-  }
-
-  private finish(): void {
-    this.stopTimer();
-    BeatVibro.buzz(true, this.store.settings.vibLevel);
-    if (this.mode === 'work') {
-      this.mode = 'break';
-      this.remainSec = 5 * 60;
-      this.result = '专注时段完成，休息 5 分钟';
-      this.onToast('专注时段完成，休息 5 分钟');
-    } else {
-      this.mode = 'work';
-      this.remainSec = this.workSec();
-      this.result = '休息结束，可开始下一个专注时段';
-      this.onToast('休息结束，开始下一个专注时段');
-    }
-  }
-
-  private reset(): void {
-    this.stopTimer();
-    this.mode = 'work';
-    this.remainSec = this.workSec();
-    this.result = '';
+  private syncFromService(): void {
+    this.remainSec = this.pomo.remainSec;
+    this.running = this.pomo.running;
+    this.mode = this.pomo.mode;
+    this.result = this.pomo.message;
+    this.ringOn = this.pomo.ringOn;
+    this.ringSec = this.pomo.ringSec;
+    this.vibOn = this.pomo.vibOn;
+    // 应用内响铃中，或代理提醒（后台完成）仍在响铃窗口内，均显示「关闭响铃」
+    this.ringing = BeatPomoRing.isPlaying() || this.pomo.isSystemRinging();
   }
 }
