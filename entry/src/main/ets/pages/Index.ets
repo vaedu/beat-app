@@ -20,6 +20,7 @@ import { BeatMigration } from '../service/BeatMigration';
 import { BeatPomo } from '../service/BeatPomo';
 import { BeatPomoRing } from '../service/BeatPomoRing';
 import { BeatFxService } from '../service/BeatFxService';
+import { BeatCityService } from '../service/BeatCityService';
 import { TimerTab } from './TimerTab';
 import { CalendarTab } from './CalendarTab';
 import { StatsTab } from './StatsTab';
@@ -179,6 +180,8 @@ struct Index {
     BeatMigration.resumeSilently();
     // 汇率表启动预取（TOOL-017a）：后台静默刷新过期缓存，不阻塞启动、失败静默沿用缓存
     BeatFxService.prefetch();
+    // 城市参考数据启动预取（CFG-002 / TOOL-028）：需登录，过期才请求，失败静默沿用缓存/内置基准
+    BeatCityService.prefetch();
   }
 
   onVersionChange(): void {

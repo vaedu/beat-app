@@ -1,45 +1,15 @@
 ﻿/**
- * 工具箱（本期 5 项，对齐需求 TOOL-024~029，纯本地计算无后端接口）：
+ * 工具箱（本期 5 项，对齐需求 TOOL-024~029，本地计算为主）：
  * 加班工资 / 月薪反推时薪 / 工作日统计 / 工作性价比 / 到手工资
+ * 工作性价比的城市参考数据由服务端下发（API-CFG-02，见 BeatCityService），本地内置基准表兜底
  */
 import { BeatFmt } from '../utils/BeatFormat';
 import { BeatTheme } from '../utils/BeatTheme';
 import { BeatStore } from '../data/BeatStore';
 import { BeatPayCalc } from '../service/BeatPayCalc';
 import { BeatHoliday } from '../service/BeatHoliday';
+import { BeatCityService, BeatCityEntry } from '../service/BeatCityService';
 import { BeatSettings } from '../model/BeatModels';
-
-class BeatCityWorth {
-  name: string;
-  pay: number;
-  cost: number;
-  commute: number;
-
-  constructor(name: string, pay: number, cost: number, commute: number) {
-    this.name = name;
-    this.pay = pay;
-    this.cost = cost;
-    this.commute = commute;
-  }
-}
-
-export class BeatCities {
-  static readonly LIST: BeatCityWorth[] = [
-    new BeatCityWorth('北京', 12000, 5200, 300),
-    new BeatCityWorth('上海', 11500, 5000, 280),
-    new BeatCityWorth('深圳', 11000, 4800, 260),
-    new BeatCityWorth('广州', 9000, 3800, 220),
-    new BeatCityWorth('杭州', 9500, 4000, 230),
-    new BeatCityWorth('成都', 7500, 3000, 180),
-    new BeatCityWorth('武汉', 7200, 2800, 170),
-    new BeatCityWorth('南京', 8500, 3500, 200),
-    new BeatCityWorth('西安', 6800, 2500, 150),
-    new BeatCityWorth('重庆', 7000, 2600, 150),
-    new BeatCityWorth('苏州', 8800, 3300, 190),
-    new BeatCityWorth('长沙', 7200, 2800, 170),
-    new BeatCityWorth('郑州', 6500, 2400, 150)
-  ];
-}
 
 /** 通用数字输入行（标签与输入框统一左右边距，两列等宽对齐） */
 @Component
@@ -428,12 +398,43 @@ export struct WorkdaysTool {
 @Component
 export struct WorthTool {
   @State cityIdx: number = 0;
+  @State cities: BeatCityEntry[] = [];
   @State pay: string = '';
   @State hoursPerDay: string = '8';
   @State daysPerWeek: string = '5';
   @State commute: string = '0';
   @State commuteCost: string = '0';
   @State result: string = '';
+
+  aboutToAppear(): void {
+    // 先同步渲染内置基准城市表，再异步加载缓存并刷新（失败沿用现有数据）
+    this.cities = BeatCityService.getDefaults();
+    this.loadCities();
+  }
+
+  /** 打开即读缓存渲染，随后后台刷新过期数据并静默更新（刷新失败沿用现有数据，无感降级） */
+  private async loadCities(): Promise<void> {
+    try {
+      const first: BeatCityEntry[] = await BeatCityService.getEntries();
+      this.applyCities(first);
+      await BeatCityService.refreshIfStale();
+      const second: BeatCityEntry[] = await BeatCityService.getEntries();
+      this.applyCities(second);
+    } catch (e) {
+      // kv 读取异常等罕见情况：保持内置基准
+    }
+  }
+
+  /** 应用新城市表（空表忽略；选中项越界时重置为“不选择城市”） */
+  private applyCities(list: BeatCityEntry[]): void {
+    if (list.length === 0) {
+      return;
+    }
+    this.cities = list;
+    if (this.cityIdx > list.length) {
+      this.cityIdx = 0;
+    }
+  }
 
   build() {
     Column({ space: 14 }) {
@@ -516,17 +517,17 @@ export struct WorthTool {
 
   private cityOptions(): SelectOption[] {
     const opts: SelectOption[] = [{ value: '不选择城市' }];
-    BeatCities.LIST.forEach((c: BeatCityWorth) => {
+    this.cities.forEach((c: BeatCityEntry) => {
       opts.push({ value: c.name });
     });
     return opts;
   }
 
   private cityName(idx: number): string {
-    if (idx <= 0) {
+    if (idx <= 0 || idx > this.cities.length) {
       return '不选择城市';
     }
-    return BeatCities.LIST[idx - 1].name;
+    return this.cities[idx - 1].name;
   }
 
   private calc(): void {
@@ -580,13 +581,12 @@ export struct WorthTool {
     if (monthCommuteH > 0 || monthCommuteCost > 0) {
       out += '\n含通勤实际时薪 ' + BeatFmt.money(realRate) + '/小时';
     }
-    if (this.cityIdx > 0) {
-      const c: BeatCityWorth = BeatCities.LIST[this.cityIdx - 1];
+    if (this.cityIdx > 0 && this.cityIdx <= this.cities.length) {
+      const c: BeatCityEntry = this.cities[this.cityIdx - 1];
       const cityRate: number = c.pay / monthH;
       const diff: number = (rate - cityRate) / cityRate * 100;
       out += '\n—— ' + c.name + ' 参考（公开水平估算，仅供参考）——';
-      out += '\n参考月到手 ' + BeatFmt.money(c.pay) + '，月均生活开销 ' + BeatFmt.money(c.cost) +
-        '，月通勤约 ' + BeatFmt.money(c.commute);
+      out += '\n参考月到手 ' + BeatFmt.money(c.pay) + '，月均生活开销 ' + BeatFmt.money(c.cost);
       out += '\n你每月估算结余 ' + BeatFmt.money(pay - c.cost) + '；你的时薪较当地参考' +
         (diff >= 0 ? '高 ' : '低 ') + Math.abs(diff).toFixed(0) + '%';
     }
