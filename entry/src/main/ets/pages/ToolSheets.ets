@@ -8,6 +8,7 @@ import { BeatTheme } from '../utils/BeatTheme';
 import { BeatStore } from '../data/BeatStore';
 import { BeatPayCalc } from '../service/BeatPayCalc';
 import { BeatHoliday } from '../service/BeatHoliday';
+import { BeatHolidayService } from '../service/BeatHolidayService';
 import { BeatCityService, BeatCityEntry } from '../service/BeatCityService';
 import { BeatSettings } from '../model/BeatModels';
 
@@ -356,7 +357,7 @@ export struct WorkdaysTool {
     });
   }
 
-  private calc(): void {
+  private async calc(): Promise<void> {
     if (this.startDate.length === 0 || this.endDate.length === 0) {
       this.result = '请选择起止日期';
       return;
@@ -365,6 +366,10 @@ export struct WorkdaysTool {
     const b: Date = BeatFmt.parseYmd(this.endDate);
     const s: Date = a.getTime() <= b.getTime() ? a : b;
     const e: Date = a.getTime() <= b.getTime() ? b : a;
+    // 节假日数据按需确保（API-CFG-01）：统计前确保区间各年份节假日数据已加载
+    // （已有缓存/已确保时零延迟；失败静默，用现有数据继续计算），使法定节假日/调休补班
+    // 的逐年判定与日历一致
+    await BeatHolidayService.ensureYearsBetween(BeatFmt.fmtYmd(s), BeatFmt.fmtYmd(e));
     let wk: number = 0;
     let we: number = 0;
     let holidayDays: number = 0;

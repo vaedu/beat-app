@@ -5,6 +5,7 @@
 import { BeatStore } from '../data/BeatStore';
 import { BeatPayCalc } from '../service/BeatPayCalc';
 import { BeatHoliday } from '../service/BeatHoliday';
+import { BeatHolidayService } from '../service/BeatHolidayService';
 import { BeatFmt } from '../utils/BeatFormat';
 import { BeatTheme } from '../utils/BeatTheme';
 import { BeatCalCell, BeatWorkRecord, BeatLap, BeatSyncFailInfo } from '../model/BeatModels';
@@ -150,6 +151,26 @@ export struct CalendarTab {
       rows.push(row);
     }
     this.cellRows = rows;
+    // 节假日数据按需确保（API-CFG-01）：取首/末格子年份（月视图 42 格含跨年边界格子）
+    // 去重后 fire-and-forget 加载，不阻塞渲染；合并有变化时经 bumpVersion → @Watch 重建格子自动刷新
+    this.ensureHolidayYears(cells);
+  }
+
+  /** 日历可见年份节假日数据后台加载（含 12 月/1 月跨年边界；失败静默沿用内置数据） */
+  private ensureHolidayYears(cells: BeatCalCell[]): void {
+    if (cells.length === 0) {
+      return;
+    }
+    const firstYear: number = Number(cells[0].ymd.substring(0, 4));
+    const lastYear: number = Number(cells[cells.length - 1].ymd.substring(0, 4));
+    const years: number[] = [];
+    years.push(firstYear);
+    if (lastYear !== firstYear) {
+      years.push(lastYear);
+    }
+    BeatHolidayService.ensureYears(years).catch((): void => {
+      // 恒不拒绝；此处防御性兜底，失败静默
+    });
   }
 
   private makeCell(d: Date, todayYmd: string, inMonth: boolean): BeatCalCell {

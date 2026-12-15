@@ -21,6 +21,7 @@ import { BeatPomo } from '../service/BeatPomo';
 import { BeatPomoRing } from '../service/BeatPomoRing';
 import { BeatFxService } from '../service/BeatFxService';
 import { BeatCityService } from '../service/BeatCityService';
+import { BeatHolidayService } from '../service/BeatHolidayService';
 import { TimerTab } from './TimerTab';
 import { CalendarTab } from './CalendarTab';
 import { StatsTab } from './StatsTab';
@@ -182,6 +183,9 @@ struct Index {
     BeatFxService.prefetch();
     // 城市参考数据启动预取（CFG-002 / TOOL-028）：需登录，过期才请求，失败静默沿用缓存/内置基准
     BeatCityService.prefetch();
+    // 节假日数据启动预取（API-CFG-01）：免登录游客可用，按年缓存 + 24h 窗口重校验，
+    // 失败静默沿用内置 rawfile/holidays.json，不阻塞启动（fire-and-forget）
+    BeatHolidayService.prefetch();
   }
 
   onVersionChange(): void {
