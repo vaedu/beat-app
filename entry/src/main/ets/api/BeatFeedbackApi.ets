@@ -12,7 +12,8 @@ import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BeatApiConfig } from './BeatApiConfig';
 import { BeatHttp, BeatApiError, BeatLocalErr } from './BeatHttp';
-import { BeatFeedbackAttachmentData, BeatFeedbackAttachmentEnvelope } from './BeatApiModels';
+import { BeatFeedbackAttachmentData, BeatFeedbackAttachmentEnvelope, BeatFeedbackSubmitReq,
+  BeatFeedbackSubmitData, BeatFeedbackSubmitEnvelope } from './BeatApiModels';
 
 const TAG: string = 'BeatFeedbackApi';
 const DOMAIN: number = 0x0001;
@@ -23,6 +24,25 @@ const ATTACHMENT_INVALID: number = 70101;
 export class BeatFeedbackApi {
   /** 单个附件上限 2 MB（接口文档建议） */
   static readonly MAX_FILE_BYTES: number = 2 * 1024 * 1024;
+
+  /**
+   * 提交反馈（API-FBK-02），由服务端发送邮件。
+   * content 由前端按约定组装（正文/回复邮箱/附件链接/署名），不含类型、编号与主题。
+   * 网络失败重试时须沿用同一 feedbackId。
+   */
+  static async submit(feedbackId: string, type: string, content: string): Promise<BeatFeedbackSubmitData> {
+    const req: BeatFeedbackSubmitReq = new BeatFeedbackSubmitReq();
+    req.feedbackId = feedbackId;
+    req.type = type;
+    req.content = content;
+    const text: string = await BeatHttp.send(http.RequestMethod.POST, '/feedback',
+      JSON.stringify(req), true, null, '/api/v2');
+    const env: BeatFeedbackSubmitEnvelope = JSON.parse(text) as BeatFeedbackSubmitEnvelope;
+    if (env.code !== 0 || env.data === null || env.data === undefined) {
+      throw new BeatApiError(env.code, env.message, 200);
+    }
+    return env.data;
+  }
 
   /** 允许的图片扩展名 */
   static isAllowedName(fileName: string): boolean {

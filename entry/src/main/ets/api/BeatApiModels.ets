@@ -650,3 +650,23 @@ export class BeatFeedbackAttachmentEnvelope {
   message: string = '';
   data: BeatFeedbackAttachmentData | null = null;
 }
+
+/** API-FBK-02 请求体（SubmitFeedbackRequest） */
+export class BeatFeedbackSubmitReq {
+  feedbackId: string = '';
+  type: string = 'PROBLEM'; // PROBLEM / SUGGESTION / EXPERIENCE
+  content: string = '';
+}
+
+/** API-FBK-02 响应 data */
+export class BeatFeedbackSubmitData {
+  feedbackId: string = '';
+  submittedAt: number = 0;
+}
+
+/** API-FBK-02 响应包装 */
+export class BeatFeedbackSubmitEnvelope {
+  code: number = -1;
+  message: string = '';
+  data: BeatFeedbackSubmitData | null = null;
+}

@@ -102,6 +102,9 @@ export class BeatApiErrMsg {
     if (e.code === 70101) {
       return '反馈附件类型/大小不合规';
     }
+    if (e.code === 90002) {
+      return '反馈邮件服务暂不可用，请稍后重试';
+    }
     if (e.code === BeatLocalErr.NETWORK) {
       return '网络异常，请检查网络或后端地址';
     }

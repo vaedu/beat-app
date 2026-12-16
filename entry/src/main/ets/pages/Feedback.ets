@@ -1,13 +1,12 @@
 /**
- * 意见反馈页（SET-007 + API-FBK-01 / EXP-009，独立路由页）：
- * - 选择反馈类型（问题/建议/体验）并填写内容
- * - 可选上传 jpg/jpeg/png 截图（≤2 MB，最多 3 张），登录后经 API-FBK-01 上传并取得访问链接
- * - 通过 mailto 协议唤起系统邮件客户端，由用户自行确认发送
- * - 收件人：3211516354@qq.com 与开发者现有反馈邮箱
+ * 意见反馈页（SET-007 + API-FBK-01 / API-FBK-02，EXP-009，独立路由页）：
+ * - 选择反馈类型（问题/建议/体验）并填写正文（≤5000 字符）
+ * - 可选上传 jpg/jpeg/png 截图（≤2 MB，最多 3 张），选择后立即经 API-FBK-01 上传
+ * - 可选留下回复邮箱，仅用于开发者手动联系，不承诺一定回复
+ * - 提交 API-FBK-02 由服务端发送邮件；附件链接作为 content 的一部分提交
+ * - 网络失败重试沿用同一 feedbackId，成功后才展示成功状态
  */
 import { router } from '@kit.ArkUI';
-import { common, Want } from '@kit.AbilityKit';
-import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
 import { photoAccessHelper } from '@kit.MediaLibraryKit';
 import { BeatFeedbackApi } from '../api/BeatFeedbackApi';
@@ -15,10 +14,11 @@ import { BeatApiError } from '../api/BeatHttp';
 import { BeatStore } from '../data/BeatStore';
 import { BeatTheme } from '../utils/BeatTheme';
 
-/** 反馈收件邮箱：新增 QQ 邮箱 + 现有反馈邮箱 */
-const FEEDBACK_EMAILS: string = '3211516354@qq.com,abcd12342761@petalmail.com';
-const FEEDBACK_TYPES: string[] = ['问题', '建议', '体验'];
+const FEEDBACK_TYPE_NAMES: string[] = ['问题', '建议', '体验'];
+const FEEDBACK_TYPE_VALUES: string[] = ['PROBLEM', 'SUGGESTION', 'EXPERIENCE'];
 const MAX_IMAGES: number = 3;
+const MAX_CONTENT_LENGTH: number = 5000;
+const EMAIL_PATTERN: RegExp = new RegExp('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
 
 class BeatFeedbackImage {
   id: string = '';
@@ -51,14 +51,17 @@ struct FeedbackPage {
   @State typeIdx: number = 0;
   @State content: string = '';
   @State images: BeatFeedbackImage[] = [];
+  @State replyEnabled: boolean = false;
+  @State replyEmail: string = '';
   @State sending: boolean = false;
+  @State submitted: boolean = false;
   @State progressText: string = '';
   @StorageLink('beatSafeTop') safeTop: number = 0;
   @StorageLink('beatSafeBottom') safeBottom: number = 0;
 
   private feedbackId: string = '';
   private loggedIn: boolean = false;
-  /** 进行中的附件上传任务（key = 图片 id），发送时统一等待 */
+  /** 进行中的附件上传任务（key = 图片 id），提交时统一等待 */
   private uploadTasks: Map<string, Promise<void>> = new Map<string, Promise<void>>();
 
   aboutToAppear(): void {
@@ -77,7 +80,7 @@ struct FeedbackPage {
   /** 从相册选择图片，仅接受 jpg/jpeg/png 且单张 ≤ 2 MB */
   private async pickImages(): Promise<void> {
     if (!this.loggedIn) {
-      this.toast('上传附件需先登录华为账号');
+      this.toast('提交反馈需先登录华为账号');
       return;
     }
     const remain: number = MAX_IMAGES - this.images.length;
@@ -125,7 +128,7 @@ struct FeedbackPage {
     }
     if (added.length > 0) {
       this.images = this.images.concat(added);
-      // 选择完成即开始上传，发送时复用已上传的访问链接
+      // 选择完成即开始上传，提交时复用已上传的访问链接
       added.forEach((img: BeatFeedbackImage) => {
         this.startUpload(img);
       });
@@ -199,19 +202,13 @@ struct FeedbackPage {
     return BeatTheme.RED;
   }
 
-  private removeImage(index: number): void {
-    const next: BeatFeedbackImage[] = [];
-    this.images.forEach((img: BeatFeedbackImage, i: number) => {
-      if (i !== index) {
-        next.push(img);
-      }
-    });
-    this.images = next;
-  }
-
-  /** 校验并发送：等待附件上传完成，再唤起邮件客户端 */
+  /** 校验并提交：等待附件上传完成，再调用 API-FBK-02 */
   private async send(): Promise<void> {
-    if (this.sending) {
+    if (this.sending || this.submitted) {
+      return;
+    }
+    if (!this.loggedIn) {
+      this.toast('提交反馈需先登录华为账号');
       return;
     }
     const text: string = this.content.trim();
@@ -219,14 +216,20 @@ struct FeedbackPage {
       this.toast('请填写反馈内容');
       return;
     }
-    this.sending = true;
-    let urls: string[] = [];
-    if (this.images.length > 0) {
-      if (!this.loggedIn) {
-        this.sending = false;
-        this.toast('上传附件需先登录华为账号');
+    if (this.replyEnabled) {
+      const email: string = this.replyEmail.trim();
+      if (email.length === 0) {
+        this.toast('请填写有效的回复邮箱');
         return;
       }
+      if (!EMAIL_PATTERN.test(email)) {
+        this.toast('回复邮箱格式不正确');
+        return;
+      }
+    }
+    this.sending = true;
+    const urls: string[] = [];
+    if (this.images.length > 0) {
       const pending: Promise<void>[] = [];
       this.uploadTasks.forEach((task: Promise<void>) => {
         pending.push(task);
@@ -250,60 +253,60 @@ struct FeedbackPage {
         return;
       }
     }
-    this.progressText = '正在唤起邮件客户端…';
-    const opened: boolean = await this.openMail(FEEDBACK_TYPES[this.typeIdx], text, urls);
+    const replyEmail: string = this.replyEnabled ? this.replyEmail.trim() : '';
+    const mailContent: string = this.buildContent(text, replyEmail, urls);
+    if (mailContent.length > MAX_CONTENT_LENGTH) {
+      this.sending = false;
+      this.progressText = '';
+      this.toast('反馈内容过长，请精简后重试');
+      return;
+    }
+    this.progressText = '正在提交反馈…';
+    try {
+      await BeatFeedbackApi.submit(this.feedbackId, FEEDBACK_TYPE_VALUES[this.typeIdx], mailContent);
+      this.submitted = true;
+    } catch (e) {
+      const err: BeatApiError = e as BeatApiError;
+      let msg: string = err.msg;
+      if (err.code === 90002) {
+        msg = '反馈邮件服务暂不可用，请稍后重试';
+      } else if (err.code === 401 || err.code === 20004) {
+        msg = '登录已失效，请重新登录后再试';
+      } else if (msg.length === 0) {
+        msg = '提交失败，请稍后重试';
+      }
+      this.toast(msg);
+    }
     this.sending = false;
     this.progressText = '';
-    if (opened) {
-      this.toast('已唤起邮件客户端，请确认发送');
-      this.close();
-    }
   }
 
-  /** mailto 唤起邮件客户端；无可用邮件应用时复制反馈内容兜底 */
-  private async openMail(typeName: string, content: string, urls: string[]): Promise<boolean> {
-    const subject: string = '[Beat计薪] 意见反馈 - ' + typeName;
-    const body: string = this.buildMailBody(typeName, content, urls);
-    const uri: string = 'mailto:' + FEEDBACK_EMAILS + '?subject=' + encodeURIComponent(subject) +
-      '&body=' + encodeURIComponent(body);
-    const ctx = getContext(this) as common.UIAbilityContext;
-    const want: Want = {
-      action: 'ohos.want.action.sendToData',
-      uri: uri
-    };
-    try {
-      await ctx.startAbility(want);
-      return true;
-    } catch (e) {
-      const full: string = '收件人：' + FEEDBACK_EMAILS + '\n主题：' + subject + '\n\n' + body;
-      try {
-        const data: pasteboard.PasteData =
-          pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, full);
-        await pasteboard.getSystemPasteboard().setData(data);
-        this.toast('未找到邮件应用，反馈内容已复制，可粘贴到邮件发送');
-      } catch (err) {
-        this.toast('未找到可用的邮件应用');
-      }
-      return false;
+  /**
+   * 按约定顺序组装 content：正文、回复邮箱、附件链接、署名。
+   * 不含反馈类型、反馈编号与邮件主题（由服务端生成）。
+   */
+  private buildContent(text: string, replyEmail: string, urls: string[]): string {
+    let out: string = text;
+    if (replyEmail.length > 0) {
+      out += '\n\n【回复邮箱】' + replyEmail;
     }
-  }
-
-  private buildMailBody(typeName: string, content: string, urls: string[]): string {
-    const lines: string[] = [];
-    lines.push('【反馈类型】' + typeName);
-    lines.push('【反馈编号】' + this.feedbackId);
-    lines.push('【反馈内容】');
-    lines.push(content);
     if (urls.length > 0) {
-      lines.push('');
-      lines.push('【附件链接】');
+      out += '\n\n【附件链接】';
       urls.forEach((u: string, i: number) => {
-        lines.push((i + 1).toString() + '. ' + u);
+        out += '\n' + (i + 1).toString() + '. ' + FeedbackPage.normalizeUrl(u);
       });
     }
-    lines.push('');
-    lines.push('—— 来自 Beat计薪 App');
-    return lines.join('\n');
+    out += '\n\n—— 来自 Beat计薪 App';
+    return out;
+  }
+
+  /** 附件链接统一带 https 前缀（已带 http/https 则原样使用） */
+  private static normalizeUrl(url: string): string {
+    const lower: string = url.toLowerCase();
+    if (lower.startsWith('http://') || lower.startsWith('https://')) {
+      return url;
+    }
+    return 'https://' + url;
   }
 
   /** 从 picker URI 中提取文件名 */
@@ -360,180 +363,278 @@ struct FeedbackPage {
     .padding({ left: 8, right: 8, top: this.safeTop + 6 })
   }
 
+  @Builder
+  successView() {
+    Column({ space: 12 }) {
+      Text('✓')
+        .fontSize(40)
+        .fontColor(BeatTheme.SUCCESS)
+        .width(72)
+        .height(72)
+        .textAlign(TextAlign.Center)
+        .backgroundColor(BeatTheme.PRIMARY_SOFT)
+        .borderRadius(36)
+      Text('反馈已提交')
+        .fontSize(18)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(BeatTheme.TEXT)
+      Text('感谢你的反馈，我们会尽快查看处理。')
+        .fontSize(13)
+        .fontColor(BeatTheme.TEXT2)
+        .textAlign(TextAlign.Center)
+      Button('返回')
+        .fontSize(14)
+        .height(42)
+        .width(160)
+        .fontColor('#FFFFFF')
+        .backgroundColor(BeatTheme.PRIMARY)
+        .borderRadius(21)
+        .margin({ top: 12 })
+        .onClick(() => {
+          this.close();
+        })
+    }
+    .width('100%')
+    .layoutWeight(1)
+    .justifyContent(FlexAlign.Center)
+    .padding({ bottom: this.safeBottom + 24 })
+  }
+
   build() {
     Column() {
       this.titleBar()
-      Scroll() {
-        Column({ space: 14 }) {
-          Text('反馈将通过邮件发送给开发者；截图会先上传至服务器并随邮件附上访问链接。')
-            .fontSize(12)
-            .fontColor(BeatTheme.TEXT2)
-            .width('100%')
-            .margin({ top: 4 })
-
-          Column({ space: 8 }) {
-            Text('反馈类型')
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(BeatTheme.TEXT)
+      if (this.submitted) {
+        this.successView()
+      } else {
+        Scroll() {
+          Column({ space: 14 }) {
+            Text(this.loggedIn ?
+              '反馈将直接提交给开发者；截图会先上传至服务器并随反馈一并发送。' :
+              '提交反馈需先登录华为账号。')
+              .fontSize(12)
+              .fontColor(this.loggedIn ? BeatTheme.TEXT2 : BeatTheme.RED)
               .width('100%')
-            Row({ space: 10 }) {
-              this.typeChip(FEEDBACK_TYPES[0], 0)
-              this.typeChip(FEEDBACK_TYPES[1], 1)
-              this.typeChip(FEEDBACK_TYPES[2], 2)
-            }
-            .width('100%')
-          }
-          .width('100%')
-          .padding(14)
-          .backgroundColor(BeatTheme.CARD)
-          .borderRadius(20)
-          .alignItems(HorizontalAlign.Start)
+              .margin({ top: 4 })
 
-          Column({ space: 8 }) {
-            Text('反馈内容')
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(BeatTheme.TEXT)
-              .width('100%')
-            TextArea({ text: this.content, placeholder: '请描述遇到的问题或建议，便于我们定位与改进' })
-              .height(130)
-              .fontSize(13)
-              .fontColor(BeatTheme.TEXT)
-              .placeholderColor(BeatTheme.TEXT2)
-              .caretColor(BeatTheme.PRIMARY)
-              .backgroundColor(BeatTheme.BG)
-              .borderRadius(12)
-              .maxLength(1000)
-              .onChange((v: string) => {
-                this.content = v;
-              })
-          }
-          .width('100%')
-          .padding(14)
-          .backgroundColor(BeatTheme.CARD)
-          .borderRadius(20)
-          .alignItems(HorizontalAlign.Start)
-
-          Column({ space: 10 }) {
-            Row() {
-              Text('截图附件（选填）')
+            Column({ space: 8 }) {
+              Text('反馈类型')
                 .fontSize(13)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(BeatTheme.TEXT)
-                .layoutWeight(1)
-              Text(this.images.length.toString() + '/' + MAX_IMAGES)
-                .fontSize(12)
-                .fontColor(BeatTheme.TEXT2)
-            }
-            .width('100%')
-            if (this.images.length > 0) {
+                .width('100%')
               Row({ space: 10 }) {
-                ForEach(this.images, (img: BeatFeedbackImage, index: number) => {
-                  Column({ space: 3 }) {
-                    Stack({ alignContent: Alignment.TopEnd }) {
-                      Image(img.uri)
-                        .width(72)
-                        .height(72)
-                        .borderRadius(12)
-                        .objectFit(ImageFit.Cover)
-                      Text('×')
-                        .fontSize(12)
-                        .fontColor('#FFFFFF')
-                        .width(20)
-                        .height(20)
-                        .textAlign(TextAlign.Center)
-                        .backgroundColor('rgba(0,0,0,0.55)')
-                        .borderRadius(10)
-                        .margin({ top: 4, right: 4 })
-                        .onClick(() => {
-                          this.removeImage(index);
-                        })
-                    }
-                    .onClick(() => {
-                      this.retryUpload(index);
-                    })
-                    Text(this.imageStatus(img))
-                      .fontSize(9)
-                      .fontColor(this.imageStatusColor(img))
-                      .maxLines(1)
-                      .textOverflow({ overflow: TextOverflow.Ellipsis })
-                      .width(72)
-                      .textAlign(TextAlign.Center)
-                  }
-                }, (img: BeatFeedbackImage, index: number) => img.id + img.uploading.toString() +
-                  img.url.length.toString() + img.error)
+                this.typeChip(FEEDBACK_TYPE_NAMES[0], 0)
+                this.typeChip(FEEDBACK_TYPE_NAMES[1], 1)
+                this.typeChip(FEEDBACK_TYPE_NAMES[2], 2)
               }
               .width('100%')
             }
-            Row({ space: 8 }) {
-              Text('+')
-                .fontSize(20)
-                .fontColor(this.loggedIn ? BeatTheme.PRIMARY : BeatTheme.TEXT2)
-                .width(36)
-                .height(36)
-                .textAlign(TextAlign.Center)
+            .width('100%')
+            .padding(14)
+            .backgroundColor(BeatTheme.CARD)
+            .borderRadius(20)
+            .alignItems(HorizontalAlign.Start)
+
+            Column({ space: 8 }) {
+              Text('反馈内容')
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(BeatTheme.TEXT)
+                .width('100%')
+              TextArea({ text: this.content, placeholder: '请描述遇到的问题或建议，便于我们定位与改进' })
+                .height(130)
+                .fontSize(13)
+                .fontColor(BeatTheme.TEXT)
+                .placeholderColor(BeatTheme.TEXT2)
+                .caretColor(BeatTheme.PRIMARY)
                 .backgroundColor(BeatTheme.BG)
                 .borderRadius(12)
-              Column({ space: 2 }) {
-                Text(this.loggedIn ? '添加截图' : '登录后可添加截图')
-                  .fontSize(13)
-                  .fontColor(this.loggedIn ? BeatTheme.TEXT : BeatTheme.TEXT2)
-                Text('仅支持 jpg、jpeg、png，单张不超过 2 MB')
-                  .fontSize(11)
-                  .fontColor(BeatTheme.TEXT2)
-              }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1)
+                .maxLength(MAX_CONTENT_LENGTH)
+                .onChange((v: string) => {
+                  this.content = v;
+                })
             }
             .width('100%')
-            .onClick(() => {
-              this.pickImages();
-            })
-          }
-          .width('100%')
-          .padding(14)
-          .backgroundColor(BeatTheme.CARD)
-          .borderRadius(20)
-          .alignItems(HorizontalAlign.Start)
+            .padding(14)
+            .backgroundColor(BeatTheme.CARD)
+            .borderRadius(20)
+            .alignItems(HorizontalAlign.Start)
 
-          Row({ space: 12 }) {
-            Button('取消')
-              .fontSize(14)
-              .height(42)
-              .layoutWeight(1)
-              .fontColor(BeatTheme.TEXT)
-              .backgroundColor(BeatTheme.BG)
-              .borderRadius(21)
-              .enabled(!this.sending)
+            Column({ space: 10 }) {
+              Row() {
+                Column({ space: 2 }) {
+                  Text('留下回复邮箱（选填）')
+                    .fontSize(13)
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(BeatTheme.TEXT)
+                  Text('仅用于开发者手动联系，不承诺一定回复')
+                    .fontSize(11)
+                    .fontColor(BeatTheme.TEXT2)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+                Toggle({ type: ToggleType.Switch, isOn: this.replyEnabled })
+                  .selectedColor(BeatTheme.PRIMARY)
+                  .switchStyle({ unselectedColor: BeatTheme.SWITCH_TRACK_OFF, pointColor: BeatTheme.SWITCH_POINT })
+                  .onChange((value: boolean) => {
+                    this.replyEnabled = value;
+                    if (value) {
+                      this.toast('请填写有效的回复邮箱');
+                    }
+                  })
+              }
+              .width('100%')
+              if (this.replyEnabled) {
+                TextInput({ text: this.replyEmail, placeholder: 'user@example.com' })
+                  .type(InputType.Email)
+                  .height(40)
+                  .fontSize(13)
+                  .fontColor(BeatTheme.TEXT)
+                  .placeholderColor(BeatTheme.TEXT2)
+                  .caretColor(BeatTheme.PRIMARY)
+                  .backgroundColor(BeatTheme.BG)
+                  .borderRadius(10)
+                  .onChange((v: string) => {
+                    this.replyEmail = v;
+                  })
+              }
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor(BeatTheme.CARD)
+            .borderRadius(20)
+            .alignItems(HorizontalAlign.Start)
+
+            Column({ space: 10 }) {
+              Row() {
+                Text('截图附件（选填）')
+                  .fontSize(13)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(BeatTheme.TEXT)
+                  .layoutWeight(1)
+                Text(this.images.length.toString() + '/' + MAX_IMAGES)
+                  .fontSize(12)
+                  .fontColor(BeatTheme.TEXT2)
+              }
+              .width('100%')
+              if (this.images.length > 0) {
+                Row({ space: 10 }) {
+                  ForEach(this.images, (img: BeatFeedbackImage, index: number) => {
+                    Column({ space: 3 }) {
+                      Stack({ alignContent: Alignment.TopEnd }) {
+                        Image(img.uri)
+                          .width(72)
+                          .height(72)
+                          .borderRadius(12)
+                          .objectFit(ImageFit.Cover)
+                        Text('×')
+                          .fontSize(12)
+                          .fontColor('#FFFFFF')
+                          .width(20)
+                          .height(20)
+                          .textAlign(TextAlign.Center)
+                          .backgroundColor('rgba(0,0,0,0.55)')
+                          .borderRadius(10)
+                          .margin({ top: 4, right: 4 })
+                          .onClick(() => {
+                            this.removeImage(index);
+                          })
+                      }
+                      .onClick(() => {
+                        this.retryUpload(index);
+                      })
+                      Text(this.imageStatus(img))
+                        .fontSize(9)
+                        .fontColor(this.imageStatusColor(img))
+                        .maxLines(1)
+                        .textOverflow({ overflow: TextOverflow.Ellipsis })
+                        .width(72)
+                        .textAlign(TextAlign.Center)
+                    }
+                  }, (img: BeatFeedbackImage, index: number) => img.id + img.uploading.toString() +
+                    img.url.length.toString() + img.error)
+                }
+                .width('100%')
+              }
+              Row({ space: 8 }) {
+                Text('+')
+                  .fontSize(20)
+                  .fontColor(this.loggedIn ? BeatTheme.PRIMARY : BeatTheme.TEXT2)
+                  .width(36)
+                  .height(36)
+                  .textAlign(TextAlign.Center)
+                  .backgroundColor(BeatTheme.BG)
+                  .borderRadius(12)
+                Column({ space: 2 }) {
+                  Text(this.loggedIn ? '添加截图' : '登录后可添加截图')
+                    .fontSize(13)
+                    .fontColor(this.loggedIn ? BeatTheme.TEXT : BeatTheme.TEXT2)
+                  Text('仅支持 jpg、jpeg、png，单张不超过 2 MB')
+                    .fontSize(11)
+                    .fontColor(BeatTheme.TEXT2)
+                }
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1)
+              }
+              .width('100%')
               .onClick(() => {
-                this.close();
+                this.pickImages();
               })
-            Button(this.sending ? this.progressText : '发送反馈')
-              .fontSize(14)
-              .height(42)
-              .layoutWeight(2)
-              .fontColor('#FFFFFF')
-              .backgroundColor(BeatTheme.PRIMARY)
-              .borderRadius(21)
-              .enabled(!this.sending)
-              .onClick(() => {
-                this.send();
-              })
+            }
+            .width('100%')
+            .padding(14)
+            .backgroundColor(BeatTheme.CARD)
+            .borderRadius(20)
+            .alignItems(HorizontalAlign.Start)
+
+            Row({ space: 12 }) {
+              Button('取消')
+                .fontSize(14)
+                .height(42)
+                .layoutWeight(1)
+                .fontColor(BeatTheme.TEXT)
+                .backgroundColor(BeatTheme.BG)
+                .borderRadius(21)
+                .enabled(!this.sending)
+                .onClick(() => {
+                  this.close();
+                })
+              Button(this.sending ? this.progressText : '提交反馈')
+                .fontSize(14)
+                .height(42)
+                .layoutWeight(2)
+                .fontColor('#FFFFFF')
+                .backgroundColor(this.loggedIn ? BeatTheme.PRIMARY : BeatTheme.TEXT2)
+                .borderRadius(21)
+                .enabled(!this.sending)
+                .onClick(() => {
+                  this.send();
+                })
+            }
+            .width('100%')
+            .margin({ bottom: 12 })
           }
           .width('100%')
-          .margin({ bottom: 12 })
+          .padding({ left: 16, right: 16, bottom: this.safeBottom + 16 })
         }
+        .layoutWeight(1)
         .width('100%')
-        .padding({ left: 16, right: 16, bottom: this.safeBottom + 16 })
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
       }
-      .layoutWeight(1)
-      .width('100%')
-      .scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring)
     }
     .width('100%')
     .height('100%')
     .backgroundColor(BeatTheme.BG)
+  }
+
+  private removeImage(index: number): void {
+    const next: BeatFeedbackImage[] = [];
+    this.images.forEach((img: BeatFeedbackImage, i: number) => {
+      if (i !== index) {
+        next.push(img);
+      }
+    });
+    this.images = next;
   }
 }
