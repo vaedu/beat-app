@@ -99,6 +99,9 @@ export class BeatApiErrMsg {
     if (e.code === 60001) {
       return '请求过于频繁，请稍后再试';
     }
+    if (e.code === 70101) {
+      return '反馈附件类型/大小不合规';
+    }
     if (e.code === BeatLocalErr.NETWORK) {
       return '网络异常，请检查网络或后端地址';
     }
@@ -133,6 +136,25 @@ export class BeatHttp {
 
   static clearAccessToken(): void {
     BeatHttp.accessToken = '';
+  }
+
+  /** 当前是否持有 Access Token（登录态判定，不暴露 Token 明文） */
+  static hasAccessToken(): boolean {
+    return BeatHttp.accessToken.length > 0;
+  }
+
+  /** 认证请求头（供 multipart 上传等独立请求复用） */
+  static authHeaders(): Record<string, string> {
+    const headers: Record<string, string> = {};
+    if (BeatHttp.accessToken.length > 0) {
+      headers['Authorization'] = 'Bearer ' + BeatHttp.accessToken;
+    }
+    return headers;
+  }
+
+  /** 应用版本请求头值（与统一请求头保持一致） */
+  static appVersion(): string {
+    return '1.1.0';
   }
 
   /**

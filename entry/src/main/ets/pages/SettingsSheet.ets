@@ -5,7 +5,7 @@
  * 个人信息收集清单 / 第三方信息共享清单（PrivacyListSheet，依据《隐私政策》整理）、
  * 关于（router 跳转独立页 pages/About：图标+应用名+完整版本号、隐私政策/用户协议链接、ICP备案号）
  */
-import { pasteboard, deviceInfo } from '@kit.BasicServicesKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { window, router } from '@kit.ArkUI';
 import { BeatStore } from '../data/BeatStore';
@@ -395,24 +395,7 @@ export struct SettingsSheet {
   }
 
   private showFeedback(): void {
-    AlertDialog.show({
-      title: '意见反馈',
-      message: '把建议发送到邮箱：abcd12342761@petalmail.com',
-      primaryButton: {
-        value: '复制邮箱',
-        action: () => {
-          const data: pasteboard.PasteData =
-            pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, 'abcd12342761@petalmail.com');
-          pasteboard.getSystemPasteboard().setData(data);
-          this.onToast('邮箱已复制');
-        }
-      },
-      secondaryButton: {
-        value: '关闭',
-        action: () => {
-        }
-      }
-    });
+    router.pushUrl({ url: 'pages/Feedback' });
   }
 
   @Builder

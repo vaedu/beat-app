@@ -637,3 +637,16 @@ export class BeatMigrationExport {
   items: BeatMigrationItem[] = [];
   totals: BeatMigrationTotals = new BeatMigrationTotals();
 }
+
+/** API-FBK-01 响应 data：反馈附件上传结果 */
+export class BeatFeedbackAttachmentData {
+  feedbackId: string = '';
+  url: string = '';
+}
+
+/** API-FBK-01 响应包装 */
+export class BeatFeedbackAttachmentEnvelope {
+  code: number = -1;
+  message: string = '';
+  data: BeatFeedbackAttachmentData | null = null;
+}
