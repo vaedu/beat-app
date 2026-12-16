@@ -11,7 +11,7 @@ import { BeatTheme, PRIVACY_URL, AGREEMENT_URL } from '../utils/BeatTheme';
 @Component
 struct AboutPage {
   /** ICP 备案号（内容待填，取得后更新此处即可） */
-  private icpNumber: string = '';
+  private icpNumber: string = '粤ICP备2025503821号-3A';
   /** 完整三位版本号（AppScope/app.json5 的 versionName，如 1.4.1） */
   @State versionName: string = '1.4.1';
   @StorageLink('beatSafeTop') safeTop: number = 0;
