@@ -186,6 +186,15 @@ export class BeatRangeStat {
   days: number = 0;
 }
 
+/** 区间统计摘要（本地计算 / 云端对账展示用） */
+export class BeatStatSummary {
+  totalDurationMs: number = 0;
+  totalEarnCents: number = 0;
+  workDays: number = 0;
+  recordCount: number = 0;
+  overtimeMs: number = 0;
+}
+
 export class BeatBarPoint {
   label: string = '';
   earn: number = 0;

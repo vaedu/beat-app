@@ -670,3 +670,19 @@ export class BeatFeedbackSubmitEnvelope {
   message: string = '';
   data: BeatFeedbackSubmitData | null = null;
 }
+
+/** API-STA-01 响应 data：云端对账统计摘要 */
+export class BeatStatsSummaryData {
+  totalDurationMs: number = 0;
+  totalEarnCents: number = 0;
+  workDays: number = 0;
+  recordCount: number = 0;
+  overtimeMs: number = 0;
+}
+
+/** API-STA-01 响应包装 */
+export class BeatStatsSummaryEnvelope {
+  code: number = -1;
+  message: string = '';
+  data: BeatStatsSummaryData | null = null;
+}

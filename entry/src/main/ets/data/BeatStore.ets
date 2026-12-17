@@ -22,7 +22,7 @@ import {
   BeatSettings, BeatWorkRecord, BeatLap, BeatGoal, BeatPayroll, BeatNotification,
   BeatTimerState, BeatRangeStat, BeatBarPoint, BeatMonthBrief, BeatBackup, BeatAccount,
   BeatSyncQueueItem, BeatSyncQueueStats, BeatSyncRetryOutcome, BeatSyncPullApply, BeatSyncFailInfo,
-  BeatMigrationState
+  BeatMigrationState, BeatStatSummary
 } from '../model/BeatModels';
 
 /** 排班表行（补录查询用） */
@@ -3712,8 +3712,48 @@ export class BeatStore {
     return out;
   }
 
-  totalEarnAll(): number {
-    let e: number = 0;
+  /**
+   * 区间统计摘要（API-STA-01 对账用）：与云端口径一致，
+   * 排除冲突副本；overtimeMs 为每个 workDate 汇总后超过 8 小时的部分之和。
+   */
+  statSummary(aymd: string, bymd: string, tag: string): BeatStatSummary {
+    const out: BeatStatSummary = new BeatStatSummary();
+    const dayMs: Map<string, number> = new Map<string, number>();
+    this.records.forEach((list: BeatWorkRecord[], ymd: string) => {
+      if (ymd < aymd || ymd > bymd) {
+        return;
+      }
+      let dayDuration: number = 0;
+      let matched: boolean = false;
+      list.forEach((r: BeatWorkRecord) => {
+        if (r.conflictOf.length > 0) {
+          return;
+        }
+        const match: boolean = tag.length === 0 || r.tags.indexOf(tag) >= 0;
+        if (!match) {
+          return;
+        }
+        matched = true;
+        out.recordCount++;
+        out.totalDurationMs += r.duration;
+        out.totalEarnCents += Math.round(r.totalEarn * 100);
+        dayDuration += r.duration;
+      });
+      if (matched) {
+        out.workDays++;
+        dayMs.set(ymd, dayDuration);
+      }
+    });
+    const overtimeThreshold: number = 8 * 3600 * 1000;
+    dayMs.forEach((ms: number) => {
+      if (ms > overtimeThreshold) {
+        out.overtimeMs += ms - overtimeThreshold;
+      }
+    });
+    return out;
+  }
+
+  totalEarnAll(): number {    let e: number = 0;
     this.records.forEach((list: BeatWorkRecord[]) => {
       list.forEach((r: BeatWorkRecord) => {
         e += r.totalEarn;

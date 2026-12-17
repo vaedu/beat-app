@@ -6,7 +6,30 @@ import { BeatStore } from '../data/BeatStore';
 import { BeatPayCalc } from '../service/BeatPayCalc';
 import { BeatFmt } from '../utils/BeatFormat';
 import { BeatTheme } from '../utils/BeatTheme';
-import { BeatRangeStat, BeatBarPoint, BeatMonthBrief, BeatGoal, BeatPayroll, BeatWorkRecord } from '../model/BeatModels';
+import { BeatRangeStat, BeatBarPoint, BeatMonthBrief, BeatGoal, BeatPayroll, BeatWorkRecord,
+  BeatStatSummary } from '../model/BeatModels';
+import { BeatStatsApi } from '../api/BeatStatsApi';
+import { BeatApiError, BeatApiErrMsg } from '../api/BeatHttp';
+import { BeatSyncApi } from '../api/BeatSyncApi';
+import { BeatSync } from '../service/BeatSync';
+import { BeatStatsSummaryData, BeatSyncConsent } from '../api/BeatApiModels';
+
+/** 对账表行：指标 / 本地 / 云端 / 差异 */
+class BeatReconRow {
+  label: string = '';
+  localText: string = '';
+  cloudText: string = '';
+  diffText: string = '';
+  same: boolean = true;
+
+  constructor(label: string, localText: string, cloudText: string, diffText: string, same: boolean) {
+    this.label = label;
+    this.localText = localText;
+    this.cloudText = cloudText;
+    this.diffText = diffText;
+    this.same = same;
+  }
+}
 
 class BeatGoalView {
   goal: BeatGoal;
@@ -66,10 +89,20 @@ export struct StatsTab {
   @State payDateStr: string = '';
   @State payNote: string = '';
   @State payPaid: boolean = false;
+  /** 云端对账（API-STA-01）：日期范围、结果与差异 */
+  @State reconFrom: string = '';
+  @State reconTo: string = '';
+  @State reconBusy: boolean = false;
+  @State reconRows: BeatReconRow[] = [];
+  @State reconDiffCount: number = 0;
+  @State reconError: string = '';
 
   private store: BeatStore = BeatStore.getInstance();
 
   aboutToAppear(): void {
+    const now: Date = new Date();
+    this.reconFrom = BeatFmt.fmtYmd(new Date(now.getFullYear(), now.getMonth(), 1));
+    this.reconTo = BeatFmt.todayYmd();
     this.reload();
   }
 
@@ -97,6 +130,7 @@ export struct StatsTab {
   }
 
   private reload(): void {
+    this.clearRecon();
     const tag: string = this.tagIdx > 0 && this.tagIdx <= this.tagOptions.length ? this.tagOptions[this.tagIdx - 1] : '';
     // 标签集合
     const tags: Set<string> = new Set<string>();
@@ -190,6 +224,189 @@ export struct StatsTab {
     });
     this.goalViews = views;
     this.payList = this.store.payroll;
+  }
+
+  /** 当前标签筛选值（空串表示全部标签） */
+  private currentTag(): string {
+    return this.tagIdx > 0 && this.tagIdx <= this.tagOptions.length ? this.tagOptions[this.tagIdx - 1] : '';
+  }
+
+  /** 选择对账日期（只改范围，点“开始对账”才请求） */
+  private pickReconDate(isFrom: boolean): void {
+    const cur: string = isFrom ? this.reconFrom : this.reconTo;
+    const sel: Date = cur.length > 0 ? BeatFmt.parseYmd(cur) : new Date();
+    DatePickerDialog.show({
+      selected: sel,
+      onDateAccept: (value: Date) => {
+        if (isFrom) {
+          this.reconFrom = BeatFmt.fmtYmd(value);
+        } else {
+          this.reconTo = BeatFmt.fmtYmd(value);
+        }
+        this.clearRecon();
+      }
+    });
+  }
+
+  private clearRecon(): void {
+    this.reconRows = [];
+    this.reconDiffCount = 0;
+    this.reconError = '';
+  }
+
+  /** 云端对账：相同日期范围与标签下，比较本地统计与云端统计（只读，不写回本地） */
+  private async runRecon(): Promise<void> {
+    if (this.reconBusy) {
+      return;
+    }
+    if (!this.store.isLogged()) {
+      this.onToast('请先登录华为账号');
+      return;
+    }
+    if (!this.store.syncConsented) {
+      this.reconError = '云同步未开启，请先同意云同步';
+      this.handleConsentRequired();
+      return;
+    }
+    const rangeErr: string | null = BeatStatsApi.checkRange(this.reconFrom, this.reconTo);
+    if (rangeErr !== null) {
+      this.reconError = '日期范围不合法：' + rangeErr;
+      this.onToast('请调整日期范围');
+      return;
+    }
+    const tag: string = this.currentTag();
+    this.reconBusy = true;
+    this.clearRecon();
+    try {
+      const cloud: BeatStatsSummaryData = await BeatStatsApi.getSummary(this.reconFrom, this.reconTo, tag);
+      const local: BeatStatSummary = this.store.statSummary(this.reconFrom, this.reconTo, tag);
+      this.buildReconRows(local, cloud);
+      this.reconBusy = false;
+    } catch (e) {
+      this.reconBusy = false;
+      this.handleReconError(e as object);
+    }
+  }
+
+  private buildReconRows(local: BeatStatSummary, cloud: BeatStatsSummaryData): void {
+    const rows: BeatReconRow[] = [];
+    let diffCount: number = 0;
+    const durDiff: number = local.totalDurationMs - cloud.totalDurationMs;
+    const earnDiff: number = local.totalEarnCents - cloud.totalEarnCents;
+    const dayDiff: number = local.workDays - cloud.workDays;
+    const countDiff: number = local.recordCount - cloud.recordCount;
+    const otDiff: number = local.overtimeMs - cloud.overtimeMs;
+
+    rows.push(new BeatReconRow('总工时',
+      BeatFmt.hourOf(local.totalDurationMs).toFixed(1) + 'h',
+      BeatFmt.hourOf(cloud.totalDurationMs).toFixed(1) + 'h',
+      StatsTab.signedHours(durDiff), durDiff === 0));
+    rows.push(new BeatReconRow('总收入',
+      BeatFmt.money(local.totalEarnCents / 100),
+      BeatFmt.money(cloud.totalEarnCents / 100),
+      StatsTab.signedMoney(earnDiff), earnDiff === 0));
+    rows.push(new BeatReconRow('出勤天数',
+      local.workDays.toString(), cloud.workDays.toString(),
+      StatsTab.signedCount(dayDiff), dayDiff === 0));
+    rows.push(new BeatReconRow('记录数',
+      local.recordCount.toString(), cloud.recordCount.toString(),
+      StatsTab.signedCount(countDiff), countDiff === 0));
+    rows.push(new BeatReconRow('加班时长',
+      BeatFmt.hourOf(local.overtimeMs).toFixed(1) + 'h',
+      BeatFmt.hourOf(cloud.overtimeMs).toFixed(1) + 'h',
+      StatsTab.signedHours(otDiff), otDiff === 0));
+
+    rows.forEach((r: BeatReconRow) => {
+      if (!r.same) {
+        diffCount++;
+      }
+    });
+    this.reconRows = rows;
+    this.reconDiffCount = diffCount;
+  }
+
+  private static signedHours(ms: number): string {
+    if (ms === 0) {
+      return '一致';
+    }
+    return (ms > 0 ? '+' : '-') + BeatFmt.hourOf(Math.abs(ms)).toFixed(1) + 'h';
+  }
+
+  private static signedMoney(cents: number): string {
+    if (cents === 0) {
+      return '一致';
+    }
+    return (cents > 0 ? '+' : '-') + BeatFmt.money(Math.abs(cents) / 100);
+  }
+
+  private static signedCount(n: number): string {
+    if (n === 0) {
+      return '一致';
+    }
+    return (n > 0 ? '+' : '') + n.toString();
+  }
+
+  private handleReconError(e: object): void {
+    const err: BeatApiError = e as BeatApiError;
+    if (err.code === 20009 || err.httpStatus === 403) {
+      this.reconError = '云同步未开启，请先同意云同步';
+      this.handleConsentRequired();
+      return;
+    }
+    if (err.code === 401) {
+      this.reconError = '登录已失效，请重新登录';
+      this.onToast('登录已失效，请重新登录');
+      return;
+    }
+    if (err.code === 10001) {
+      this.reconError = '日期范围不合法：' + err.msg;
+      this.onToast('请调整日期范围');
+      return;
+    }
+    this.reconError = '云端统计暂不可用，本地统计已保留';
+    this.onToast('云端统计暂不可用');
+  }
+
+  /** 403/20009：沿用 App 现有云同步同意流程（独立同意弹窗，同意后重试对账） */
+  private handleConsentRequired(): void {
+    BeatSyncApi.getConsent().then((c: BeatSyncConsent) => {
+      this.showReconConsentDialog(c.currentPolicyVersion);
+    }).catch((e: object) => {
+      this.onToast(BeatApiErrMsg.of(e as BeatApiError));
+    });
+  }
+
+  private showReconConsentDialog(policyVersion: string): void {
+    AlertDialog.show({
+      title: '开启云同步',
+      message: '云端对账需先同意云同步。开启后你的数据将加密上传云端，用于云备份与多设备同步。' +
+        '是否同意《云同步政策》（版本 ' + policyVersion + '）？',
+      primaryButton: {
+        value: '暂不开启',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '同意并开启',
+        fontColor: BeatTheme.PRIMARY,
+        action: () => {
+          this.doReconConsent(policyVersion);
+        }
+      }
+    });
+  }
+
+  private async doReconConsent(policyVersion: string): Promise<void> {
+    try {
+      await BeatSyncApi.putConsent(true, policyVersion);
+      await this.store.setSyncConsented(true, policyVersion);
+      await BeatSync.backfillOnce();
+      BeatSync.scheduleNow();
+      this.onToast('云同步已开启，正在重试对账');
+      await this.runRecon();
+    } catch (e) {
+      this.handleReconError(e as object);
+    }
   }
 
   /** 目标达成：置达成标记并生成目标达成通知（参与云同步；同一目标只通知一次） */
@@ -871,6 +1088,124 @@ export struct StatsTab {
               .fontColor(BeatTheme.TEXT)
           }
           .width('100%')
+        }
+        .width('100%')
+        .padding(14)
+        .backgroundColor(BeatTheme.CARD)
+        .borderRadius(20)
+        .alignItems(HorizontalAlign.Start)
+
+        // 云端对账（API-STA-01 / STA-007）
+        Column({ space: 10 }) {
+          Row() {
+            Text('云端对账')
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(BeatTheme.TEXT)
+            Blank()
+            Button(this.reconBusy ? '对账中…' : '开始对账')
+              .fontSize(12)
+              .height(30)
+              .padding({ left: 14, right: 14 })
+              .fontColor(BeatTheme.PRIMARY)
+              .backgroundColor(BeatTheme.PRIMARY_SOFT)
+              .borderRadius(15)
+              .enabled(!this.reconBusy)
+              .onClick(() => {
+                this.runRecon();
+              })
+          }
+          .width('100%')
+          Row({ space: 8 }) {
+            Button(this.reconFrom.length > 0 ? this.reconFrom : '起始日期')
+              .fontSize(12)
+              .height(32)
+              .layoutWeight(1)
+              .fontColor(BeatTheme.TEXT)
+              .backgroundColor(BeatTheme.BG)
+              .borderRadius(10)
+              .onClick(() => {
+                this.pickReconDate(true);
+              })
+            Text('至')
+              .fontSize(12)
+              .fontColor(BeatTheme.TEXT2)
+            Button(this.reconTo.length > 0 ? this.reconTo : '结束日期')
+              .fontSize(12)
+              .height(32)
+              .layoutWeight(1)
+              .fontColor(BeatTheme.TEXT)
+              .backgroundColor(BeatTheme.BG)
+              .borderRadius(10)
+              .onClick(() => {
+                this.pickReconDate(false);
+              })
+          }
+          .width('100%')
+          Text('标签：' + (this.currentTag().length > 0 ? this.currentTag() : '全部标签') +
+            ' · 仅核对差异，不修改本地数据')
+            .fontSize(11)
+            .fontColor(BeatTheme.TEXT2)
+            .width('100%')
+          if (this.reconError.length > 0) {
+            Text(this.reconError)
+              .fontSize(11)
+              .fontColor(BeatTheme.RED)
+              .width('100%')
+          }
+          if (this.reconRows.length > 0) {
+            Row() {
+              Text('指标')
+                .fontSize(11)
+                .fontColor(BeatTheme.TEXT2)
+                .width('25%')
+              Text('本地')
+                .fontSize(11)
+                .fontColor(BeatTheme.TEXT2)
+                .width('25%')
+              Text('云端')
+                .fontSize(11)
+                .fontColor(BeatTheme.TEXT2)
+                .width('25%')
+              Text('差异')
+                .fontSize(11)
+                .fontColor(BeatTheme.TEXT2)
+                .width('25%')
+            }
+            .width('100%')
+            ForEach(this.reconRows, (row: BeatReconRow) => {
+              Row() {
+                Text(row.label)
+                  .fontSize(12)
+                  .fontColor(BeatTheme.TEXT)
+                  .width('25%')
+                Text(row.localText)
+                  .fontSize(11)
+                  .fontColor(BeatTheme.TEXT)
+                  .width('25%')
+                Text(row.cloudText)
+                  .fontSize(11)
+                  .fontColor(BeatTheme.TEXT)
+                  .width('25%')
+                Text(row.diffText)
+                  .fontSize(11)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(row.same ? BeatTheme.SUCCESS : BeatTheme.WARN)
+                  .width('25%')
+              }
+              .width('100%')
+              .padding({ top: 4, bottom: 4 })
+            }, (row: BeatReconRow) => row.label + row.localText + row.cloudText + row.diffText)
+            Text(this.reconDiffCount === 0 ? '本地与云端统计一致' : '存在 ' + this.reconDiffCount + ' 项差异')
+              .fontSize(11)
+              .fontColor(this.reconDiffCount === 0 ? BeatTheme.SUCCESS : BeatTheme.WARN)
+              .width('100%')
+          } else if (!this.reconBusy && this.reconError.length === 0) {
+            Text('选择日期范围后点击“开始对账”，比较本地与云端统计结果。')
+              .fontSize(11)
+              .fontColor(BeatTheme.TEXT2)
+              .width('100%')
+          }
         }
         .width('100%')
         .padding(14)
