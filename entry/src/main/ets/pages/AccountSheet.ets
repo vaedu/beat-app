@@ -10,6 +10,7 @@
  * - 取消授权/暂不登录保持游客可用（AUTH-012）
  */
 import { common, bundleManager } from '@kit.AbilityKit';
+import { router } from '@kit.ArkUI';
 import { BeatStore } from '../data/BeatStore';
 import { BeatFmt } from '../utils/BeatFormat';
 import { BeatTheme, PRIVACY_URL } from '../utils/BeatTheme';
@@ -332,40 +333,12 @@ export struct AccountSheet {
     return BeatFmt.fmtYmd(new Date(ts)) + ' ' + BeatFmt.fmtClock(ts);
   }
 
-  /** 查询同步状态/对账（API-SYNC-03，SYNC-013）：云端数据量 + 最近上传/下载 + 活动计时会话 */
+  /** 同步状态详情页（SYNC-014，API-SYNC-03）：云端数据量 + 本地队列 + 冲突副本处理 */
   private async doSyncStatus(): Promise<void> {
-    if (this.busy) {
-      return;
-    }
-    this.busy = true;
-    try {
-      const s: BeatSyncStatus = await BeatSyncApi.getStatus();
-      let msg: string = '云端数据：暂无统计';
-      const cnt: BeatSyncEntityCounts | null = s.entityCounts;
-      if (cnt !== null) {
-        msg = '云端数据：工时记录 ' + cnt.workRecords + ' 条（分段 ' + cnt.segments +
-          '）、目标 ' + cnt.goals + '、排班 ' + cnt.schedules +
-          '、薪资台账 ' + cnt.payrolls + '、通知 ' + cnt.notifications;
-      }
-      msg += '\n最近上传：' + this.fmtSyncTime(s.lastPushAt);
-      msg += '\n最近下载：' + this.fmtSyncTime(s.lastPullAt);
-      msg += '\n活动计时会话：' + (s.hasActiveTimer ? '有（可能在其他设备计时中）' : '无');
-      AlertDialog.show({
-        title: '同步状态',
-        message: msg,
-        primaryButton: {
-          value: '知道了',
-          action: () => {
-          }
-        },
-        cancel: () => {
-        }
-      });
-    } catch (e) {
-      this.fail(e);
-    } finally {
-      this.busy = false;
-    }
+    this.onClose();
+    router.pushUrl({ url: 'pages/SyncStatus' }).catch(() => {
+      this.onToast('打开同步状态失败');
+    });
   }
 
   /** 关闭并清除云端数据二次确认（PRV-012：说明不可恢复、不影响本机数据） */

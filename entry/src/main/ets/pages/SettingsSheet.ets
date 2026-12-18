@@ -690,7 +690,7 @@ export struct SettingsSheet {
             })
           }
           if (this.oldDevice) {
-            Text('部分系统版本仅应用在前台时提醒')
+            Text('旧版本将通过系统日历日程提醒（首次使用需授权日历）')
               .fontSize(11)
               .fontColor(BeatTheme.TEXT2)
               .width('100%')

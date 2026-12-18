@@ -8,6 +8,7 @@ import { BeatSync } from '../service/BeatSync';
 import { BeatTimerSync } from '../service/BeatTimerSync';
 import { BeatMigration } from '../service/BeatMigration';
 import { BeatPomo } from '../service/BeatPomo';
+import { BeatLegacyReminder } from '../service/BeatLegacyReminder';
 
 const DOMAIN = 0x0000;
 
@@ -18,6 +19,8 @@ export default class EntryAbility extends UIAbility {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
     EntryAbility.markReminderClick(want);
     EntryAbility.seedSysDark(this.context.config);
+    // TMR-028：旧版本日历提醒需要在重启后仍能撤销日程
+    BeatLegacyReminder.init(this.context);
   }
 
   onDestroy(): void {

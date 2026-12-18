@@ -2,6 +2,7 @@
  * 统计页：今日/本周/本月/年度收入统计（支持标签筛选）+ 近 7 天收入柱状 + 本月简报
  * + 存钱目标（进度、达成通知）+ 薪资台账（按月登记应发/实发/到账状态）
  */
+import { router } from '@kit.ArkUI';
 import { BeatStore } from '../data/BeatStore';
 import { BeatPayCalc } from '../service/BeatPayCalc';
 import { BeatFmt } from '../utils/BeatFormat';
@@ -12,6 +13,7 @@ import { BeatStatsApi } from '../api/BeatStatsApi';
 import { BeatApiError, BeatApiErrMsg } from '../api/BeatHttp';
 import { BeatSyncApi } from '../api/BeatSyncApi';
 import { BeatSync } from '../service/BeatSync';
+import { BeatReminder } from '../service/BeatReminder';
 import { BeatStatsSummaryData, BeatSyncConsent } from '../api/BeatApiModels';
 
 /** 对账表行：指标 / 本地 / 云端 / 差异 */
@@ -413,8 +415,11 @@ export struct StatsTab {
   private async markGoalDone(g: BeatGoal): Promise<void> {
     await this.store.setGoalAchieved(g.id);
     g.notified = true;
-    await this.store.pushGoalNotification(g, '目标达成',
-      '「' + g.name + '」已攒到 ' + BeatFmt.money(g.amount) + '，去兑现奖励吧！');
+    const body: string = '「' + g.name + '」已攒到 ' + BeatFmt.money(g.amount) + '，去兑现奖励吧！';
+    await this.store.pushGoalNotification(g, '目标达成', body);
+    // NTF-005：目标达成等事件同步发系统通知栏通知（通知未授权时静默失败）
+    BeatReminder.publishGoalNotification('目标达成', body).catch((): void => {
+    });
     this.onToast('目标达成：' + g.name);
   }
 
@@ -975,6 +980,19 @@ export struct StatsTab {
               this.reload();
             })
           Blank()
+          Button('报表')
+            .fontSize(13)
+            .height(32)
+            .padding({ left: 14, right: 14 })
+            .fontColor(BeatTheme.PRIMARY)
+            .backgroundColor(BeatTheme.PRIMARY_SOFT)
+            .borderRadius(16)
+            .margin({ right: 8 })
+            .onClick(() => {
+              router.pushUrl({ url: 'pages/ReportExport' }).catch(() => {
+                this.onToast('打开报表失败');
+              });
+            })
           Button('薪资台账')
             .fontSize(13)
             .height(32)

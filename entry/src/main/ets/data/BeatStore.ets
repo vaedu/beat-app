@@ -3557,6 +3557,24 @@ export class BeatStore {
     await this.kvSet('agent_reminder_id', '');
   }
 
+  /** TMR-028：旧版本日历提醒日程 ID（Calendar Kit 降级提醒，独立于代理提醒槽位） */
+  async saveLegacyReminderId(eventId: number): Promise<void> {
+    await this.kvSet('legacy_reminder_event_id', eventId.toString());
+  }
+
+  async loadLegacyReminderId(): Promise<number> {
+    const raw: string | null = await this.kvGet('legacy_reminder_event_id');
+    if (raw === null || raw.length === 0) {
+      return -1;
+    }
+    const id: number = Number(raw);
+    return isNaN(id) ? -1 : id;
+  }
+
+  async clearLegacyReminderId(): Promise<void> {
+    await this.kvSet('legacy_reminder_event_id', '');
+  }
+
   // ==================== 番茄钟状态 / 提醒 ID 持久化（TOOL-020a） ====================
 
   async savePomoState(raw: string): Promise<void> {

@@ -8,6 +8,7 @@ import { util } from '@kit.ArkTS';
 import { BeatStore } from '../data/BeatStore';
 import { BeatPayCalc } from '../service/BeatPayCalc';
 import { BeatReminder, BeatReminderResult } from '../service/BeatReminder';
+import { BeatLegacyReminder } from '../service/BeatLegacyReminder';
 import { BeatTimerSync, BeatTimerRemoteEndPending, BeatTimerRegSeg } from '../service/BeatTimerSync';
 import { BeatFmt } from '../utils/BeatFormat';
 import { BeatTheme } from '../utils/BeatTheme';
@@ -186,8 +187,15 @@ export struct TimerTab {
     if (!this.running || this.paused || this.alertFired || alertMin <= 0) {
       return;
     }
-    const result: BeatReminderResult = await BeatReminder.schedule(alertMin, this.elapsedMs);
-    if (result === BeatReminderResult.NOTIFICATION_DISABLED) {
+    // TMR-028：旧版本（API 19 及之前）用 Calendar Kit 日程提醒，失败再回退代理提醒
+    if (BeatLegacyReminder.isLegacyDevice()) {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      const legacyOk: boolean = await BeatLegacyReminder.schedule(ctx, alertMin, this.elapsedMs);
+      if (legacyOk) {
+        return;
+      }
+    }
+    const result: BeatReminderResult = await BeatReminder.schedule(alertMin, this.elapsedMs);    if (result === BeatReminderResult.NOTIFICATION_DISABLED) {
       // 1700001：通知未授权，且授权被拒后不会再弹窗，只能引导去系统通知设置（TMR-023）
       const ctx = getContext(this) as common.UIAbilityContext;
       AlertDialog.show({

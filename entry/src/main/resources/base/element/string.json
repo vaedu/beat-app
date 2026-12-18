@@ -11,6 +11,10 @@
     {
       "name": "EntryAbility_label",
       "value": "Beat计薪"
+    },
+    {
+      "name": "calendar_permission_reason",
+      "value": "用于旧版本在系统日历中创建计时提醒日程"
     }
   ]
 }

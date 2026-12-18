@@ -53,6 +53,8 @@ export class FxExchangeOutcome {
 class FxConvertCacheEntry {
   data: BeatFxConvertData = new BeatFxConvertData();
   expiresAt: number = 0;
+  /** 写入缓存的本地时间（用于跨天判断：非当日缓存不复用） */
+  cachedAt: number = 0;
 }
 
 export class BeatFxService {
@@ -100,6 +102,18 @@ export class BeatFxService {
     return upd.getFullYear() !== today.getFullYear() ||
       upd.getMonth() !== today.getMonth() ||
       upd.getDate() !== today.getDate();
+  }
+
+  /** 时间戳是否为本地当日（用于判断汇率表/换算缓存是否跨天） */
+  private static isToday(ts: number): boolean {
+    if (ts <= 0) {
+      return false;
+    }
+    const d: Date = new Date(ts);
+    const today: Date = new Date();
+    return d.getFullYear() === today.getFullYear() &&
+      d.getMonth() === today.getMonth() &&
+      d.getDate() === today.getDate();
   }
 
   /**
@@ -164,7 +178,7 @@ export class BeatFxService {
   /**
    * 汇率换算（TOOL-017a）：
    * 1. 本地校验金额 > 0；同币种直接回显原金额，不请求后端；
-   * 2. 60 秒内存缓存命中直接返回；429 退避期内直接用本地交叉汇率；
+   * 2. 60 秒内存缓存命中直接返回（仅当汇率表日期为当日；跨天缓存不复用）；429 退避期内直接用本地交叉汇率；
    * 3. 请求后端，成功用 data.result；
    * 4. 失败按错误码降级：70001/10001/网络/其他 → 本地；70002 本地两币种都有 → 本地，
    *    否则提示“暂不支持该币种”；70003 提示金额过小不降级；429 记录 Retry-After 后降级。
@@ -188,9 +202,13 @@ export class BeatFxService {
       return BeatFxService.localFallback(amount, from, to, table);
     }
     const key: string = from + '|' + to + '|' + amount;
-    const cached: BeatFxConvertData | null = BeatFxService.cacheGet(key, now);
-    if (cached !== null) {
-      return BeatFxService.remoteOutcome(cached);
+    // 汇率表缓存日期非当日时，用户每次点击换算都直连后端，不复用 60 秒换算缓存
+    const tableToday: boolean = table !== null && BeatFxService.isToday(table.updatedAt);
+    if (tableToday) {
+      const cached: BeatFxConvertData | null = BeatFxService.cacheGet(key, now);
+      if (cached !== null) {
+        return BeatFxService.remoteOutcome(cached);
+      }
     }
     try {
       const data: BeatFxConvertData = await BeatFxApi.fetchConvert(from, to, amount, cancel);
@@ -272,6 +290,10 @@ export class BeatFxService {
       BeatFxService.convertCache.delete(key);
       return null;
     }
+    if (!BeatFxService.isToday(entry.cachedAt)) {
+      BeatFxService.convertCache.delete(key);
+      return null;
+    }
     return entry.data;
   }
 
@@ -285,6 +307,7 @@ export class BeatFxService {
     const entry: FxConvertCacheEntry = new FxConvertCacheEntry();
     entry.data = data;
     entry.expiresAt = now + CONVERT_CACHE_MS;
+    entry.cachedAt = now;
     BeatFxService.convertCache.set(key, entry);
   }
 

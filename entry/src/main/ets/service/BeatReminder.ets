@@ -14,6 +14,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BeatStore } from '../data/BeatStore';
+import { BeatLegacyReminder } from './BeatLegacyReminder';
 
 const DOMAIN = 0x0001;
 const TAG = 'BeatReminder';
@@ -28,6 +29,8 @@ const REMINDER_NOTIFICATION_ID = 1001;
 const POMO_NOTIFICATION_ID = 1002;
 /** 主页计时进行中通知 id（运行中每秒刷新已计时长与预计收入） */
 const TIMER_NOTIFICATION_ID = 1003;
+/** 目标达成等事件通知 id（NTF-005，站内通知之外的系统通知栏通知） */
+const GOAL_NOTIFICATION_ID = 1004;
 
 export enum BeatReminderResult {
   /** 无需登记（提醒时长为 0 或已达到提醒时长） */
@@ -113,6 +116,7 @@ export class BeatReminder {
 
   /** 撤销当前登记的后台提醒（暂停/结束/取消/前台已提醒时调用） */
   static async cancel(): Promise<void> {
+    await BeatLegacyReminder.cancel();
     const store: BeatStore = BeatStore.getInstance();
     const reminderId: number = await store.loadAgentReminderId();
     if (reminderId < 0) {
@@ -154,9 +158,28 @@ export class BeatReminder {
     }
   }
 
-  /** 清除番茄钟通知（暂停/重置/组件销毁时调用） */
-  static async cancelPomoNotification(): Promise<void> {
+  /** NTF-005：发布目标达成等事件的系统通知栏通知（需已授权通知；未授权时静默失败） */
+  static async publishGoalNotification(title: string, text: string): Promise<void> {
+    const request: notificationManager.NotificationRequest = {
+      id: GOAL_NOTIFICATION_ID,
+      content: {
+        notificationContentType: notificationManager.ContentType.NOTIFICATION_CONTENT_BASIC_TEXT,
+        normal: {
+          title: title,
+          text: text
+        }
+      }
+    };
     try {
+      await notificationManager.publish(request);
+    } catch (e) {
+      const err: BusinessError = e as BusinessError;
+      hilog.warn(DOMAIN, TAG, 'publishGoalNotification %{public}d %{public}s', err.code, err.message);
+    }
+  }
+
+  /** 清除番茄钟通知（暂停/重置/组件销毁时调用） */
+  static async cancelPomoNotification(): Promise<void> {    try {
       await notificationManager.cancel(POMO_NOTIFICATION_ID);
     } catch (e) {
       const err: BusinessError = e as BusinessError;

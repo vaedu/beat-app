@@ -294,6 +294,42 @@ export struct CalendarTab {
     this.sheetShow = true;
   }
 
+  /** REC-006：手动补录工时（不经计时，来源 MANUAL） */
+  private openAdd(): void {
+    this.editYmd = this.selectedYmd;
+    this.editId = '';
+    this.editStart = '09:00';
+    this.editEnd = '18:00';
+    this.editShift = this.selShift;
+    this.editTags = '';
+    this.editNote = '';
+    this.sheetMode = 'add';
+    this.sheetShow = true;
+  }
+
+  private async saveAdd(): Promise<void> {
+    const base: Date = BeatFmt.parseYmd(this.editYmd);
+    const startTs: number = this.parseHHMM(this.editStart, base);
+    const endTs: number = this.parseHHMM(this.editEnd, base);
+    const dur: number = endTs - startTs;
+    if (dur <= 0) {
+      this.onToast('结束时间需晚于开始时间');
+      return;
+    }
+    if (endTs > Date.now()) {
+      this.onToast('结束时间不能晚于当前时间');
+      return;
+    }
+    const sp = BeatPayCalc.splitEarn(this.store.settings, this.editYmd,
+      this.store.recordsH(this.editYmd), dur);
+    const laps: BeatLap[] = [new BeatLap(dur, sp.normalRate, sp.totalEarn)];
+    const rec: BeatWorkRecord = new BeatWorkRecord(this.store.nextId(), startTs, endTs, dur,
+      sp.totalEarn, laps, this.editShift, this.splitTags(this.editTags), this.editNote.trim());
+    await this.store.addRecord(this.editYmd, rec, 'MANUAL');
+    this.sheetShow = false;
+    this.onToast('记录已添加');
+  }
+
   private openCopy(srcYmd: string): void {
     this.copySrcYmd = srcYmd;
     this.copyTargetYmd = BeatFmt.fmtYmd(new Date(Date.now() + 86400000));
@@ -482,8 +518,8 @@ export struct CalendarTab {
   @Builder
   sheetBuilder() {
     Column({ space: 14 }) {
-      if (this.sheetMode === 'edit') {
-        Text('编辑记录 ' + this.editYmd)
+      if (this.sheetMode === 'edit' || this.sheetMode === 'add') {
+        Text((this.sheetMode === 'add' ? '新增记录 ' : '编辑记录 ') + this.editYmd)
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
           .fontColor(BeatTheme.TEXT)
@@ -580,7 +616,7 @@ export struct CalendarTab {
         .alignItems(HorizontalAlign.Start)
         .width('100%')
 
-        Button('保存修改')
+        Button(this.sheetMode === 'add' ? '添加记录' : '保存修改')
           .width('100%')
           .height(44)
           .fontSize(15)
@@ -588,7 +624,11 @@ export struct CalendarTab {
           .backgroundColor(BeatTheme.PRIMARY)
           .borderRadius(12)
           .onClick(() => {
-            this.saveEdit();
+            if (this.sheetMode === 'add') {
+              this.saveAdd();
+            } else {
+              this.saveEdit();
+            }
           })
       } else if (this.sheetMode === 'tag') {
         Text('记录标签')
@@ -981,10 +1021,24 @@ export struct CalendarTab {
 
         // 当日详情
         Column({ space: 10 }) {
-          Text(this.selectedYmd)
-            .fontSize(15)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(BeatTheme.TEXT)
+          Row() {
+            Text(this.selectedYmd)
+              .fontSize(15)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(BeatTheme.TEXT)
+            Blank()
+            Button('新增记录')
+              .fontSize(12)
+              .height(28)
+              .padding({ left: 12, right: 12 })
+              .fontColor(BeatTheme.PRIMARY)
+              .backgroundColor(BeatTheme.PRIMARY_SOFT)
+              .borderRadius(14)
+              .onClick(() => {
+                this.openAdd();
+              })
+          }
+          .width('100%')
           if (BeatHoliday.isHoliday(this.selectedYmd)) {
             Text('法定节假日 · ' + BeatHoliday.holidayName(this.selectedYmd))
               .fontSize(12)

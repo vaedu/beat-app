@@ -2,6 +2,8 @@
   "src": [
     "pages/Index",
     "pages/About",
-    "pages/Feedback"
+    "pages/Feedback",
+    "pages/SyncStatus",
+    "pages/ReportExport"
   ]
 }
