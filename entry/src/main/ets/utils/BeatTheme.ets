@@ -76,5 +76,5 @@ export class BeatTheme {
 }
 
 export const PRIVACY_URL: string =
-  'https://agreement-drcn.hispace.dbankcloud.cn/index.html?lang=zh&agreementId=2092433036678273792';
+  'https://agreement-drcn.hispace.dbankcloud.cn/index.html?lang=zh&agreementId=2110893021091389888';
 export const AGREEMENT_URL: string = 'https://vaedu.top/agreement.html';

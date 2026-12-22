@@ -116,7 +116,17 @@ export struct PrivacyListSheet {
           new PrivacyLineItem('法律依据', '《中华人民共和国网络安全法》第二十一条：留存相关的网络日志不少于六个月；' +
             '《中华人民共和国个人信息保护法》第十三条第一款第（三）项：履行法定职责或者法定义务所必需'),
           new PrivacyLineItem('保存期限', '不少于六个月；留存期满后删除或匿名化处理')
-        ], '我们不在您的设备上采集崩溃、能耗等客户端诊断日志，不用于广告或营销，也不向第三方提供。')
+        ], '我们不在您的设备上采集崩溃、能耗等客户端诊断日志，不用于广告或营销，也不向第三方提供。'),
+        new PrivacyCardEntry('意见反馈回复邮箱', '基于同意', [
+          new PrivacyLineItem('个人信息类型', '电子邮件地址'),
+          new PrivacyLineItem('收集内容', '您在意见反馈中主动填写的回复邮箱'),
+          new PrivacyLineItem('收集方式', '用户主动填写：仅在您选择填写回复邮箱时收集，' +
+            '未填写时不收集'),
+          new PrivacyLineItem('使用目的', '在必要时回复您的反馈'),
+          new PrivacyLineItem('法律依据', '《中华人民共和国个人信息保护法》第十三条第一款第（一）项：' +
+            '取得您的同意（您主动填写回复邮箱）'),
+          new PrivacyLineItem('保存期限', '实现处理目的所必需的最短时间，处理完毕后删除')
+        ], '回复邮箱为选填项，不填写不影响反馈提交，我们也不会收集您的电子邮件地址。')
       ];
     }
   }
@@ -203,7 +213,8 @@ export struct PrivacyListSheet {
           .alignItems(HorizontalAlign.Start)
         }, (card: PrivacyCardEntry) => card.title)
 
-        Text('本清单依据《隐私政策》整理并与其保持一致，如有疑问可通过「意见反馈」联系我们。')
+        Text('本清单依据《隐私政策》整理并与其保持一致。如有疑问可通过「意见反馈」' +
+          '或联系邮箱 3211516354@qq.com 联系我们。')
           .fontSize(11)
           .fontColor(BeatTheme.TEXT2)
           .lineHeight(16)
