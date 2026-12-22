@@ -2,8 +2,8 @@
   "app": {
     "bundleName": "com.vaedu.bate",
     "vendor": "example",
-    "versionCode": 1005020,
-    "versionName": "1.5.1",
+    "versionCode": 2000000,
+    "versionName": "2.0.0",
     "buildVersion": "2",
     "icon": "$media:layered_image",
     "label": "$string:app_name"
