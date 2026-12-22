@@ -30,6 +30,8 @@ export struct TimerTab {
   @StorageLink('beatSessionEnded') @Watch('onSessionEndedRemote') sessionEnded: number = 0;
   /** 深色生效值：翻转时通过 if/else 分支销毁重建，重新读取 BeatTheme 调色板 */
   @StorageLink('beatDark') darkTheme: boolean = false;
+  /** 窗口宽度断点：折叠屏展开态（md/lg）切换双栏布局 */
+  @StorageLink('beatBp') beatBp: number = 0;
 
   @State running: boolean = false;
   @State paused: boolean = false;
@@ -120,6 +122,11 @@ export struct TimerTab {
 
   private isIdle(): boolean {
     return !this.running && !this.paused;
+  }
+
+  /** 是否宽屏（md/lg）：计时页双栏布局 */
+  private isWide(): boolean {
+    return this.beatBp >= 1;
   }
 
   private syncActive(): void {
@@ -1059,202 +1066,287 @@ export struct TimerTab {
     .width('100%')
   }
 
-  /** 页面主体：深色翻转时经 if/else 分支重建刷新配色 */
+  /** 计时卡：状态标签、进度圆环、当前时薪、开始/暂停/分段/结束、沿用昨日 */
+  @Builder
+  timerCard() {
+    Column({ space: 16 }) {
+      Text(this.statusLabel())
+        .fontSize(13)
+        .fontColor(this.statusColor())
+        .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+        .backgroundColor(BeatTheme.PRIMARY_SOFT)
+        .borderRadius(12)
+      Stack() {
+        Progress({ value: this.ringProgress, total: 100, type: ProgressType.Ring })
+          .width(216)
+          .height(216)
+          .style({ strokeWidth: 12 })
+          .color(BeatTheme.PRIMARY)
+          .backgroundColor(BeatTheme.BORDER)
+        Column({ space: 6 }) {
+          Text(BeatFmt.fmtDuration(this.elapsedMs))
+            .fontSize(38)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.store.settings.timeColor.length > 0 ? this.store.settings.timeColor : BeatTheme.TEXT)
+            .fontFamily('monospace')
+          Text('预计 ' + this.estimateStr)
+            .fontSize(15)
+            .fontColor(this.store.settings.moneyColor.length > 0 ? this.store.settings.moneyColor : BeatTheme.PRIMARY)
+            .fontWeight(FontWeight.Medium)
+        }
+      }
+      .width(216)
+      .height(216)
+      .onClick(() => {
+        this.openPaySheet();
+      })
+      Text('当前时薪 ' + this.rateStr)
+        .fontSize(13)
+        .fontColor(BeatTheme.TEXT2)
+
+      Row({ space: 10 }) {
+        if (this.isIdle()) {
+          Button('开 始')
+            .width('100%')
+            .height(48)
+            .fontSize(16)
+            .fontWeight(FontWeight.Medium)
+            .backgroundColor(BeatTheme.PRIMARY)
+            .borderRadius(24)
+            .onClick(() => {
+              this.startTimer();
+            })
+        } else {
+          Button(this.paused ? '继 续' : '暂 停')
+            .layoutWeight(1)
+            .height(48)
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .backgroundColor(this.paused ? BeatTheme.PRIMARY : BeatTheme.CARD)
+            .fontColor(this.paused ? Color.White : BeatTheme.TEXT)
+            .borderRadius(24)
+            .border({ width: 1, color: BeatTheme.BORDER })
+            .onClick(() => {
+              if (this.paused) {
+                this.startTimer();
+              } else {
+                this.pauseTimer();
+              }
+            })
+          Button('分段')
+            .layoutWeight(1)
+            .height(48)
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .backgroundColor(this.running && !this.paused ? BeatTheme.CARD : BeatTheme.BG)
+            .fontColor(BeatTheme.TEXT2)
+            .borderRadius(24)
+            .border({ width: 1, color: BeatTheme.BORDER })
+            .onClick(() => {
+              this.addLap();
+            })
+          Button('结束')
+            .layoutWeight(1)
+            .height(48)
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .backgroundColor(BeatTheme.RED)
+            .fontColor(Color.White)
+            .borderRadius(24)
+            .onClick(() => {
+              this.stopTimer();
+            })
+        }
+      }
+      .width('100%')
+
+      Button('沿用昨日工时')
+        .width('100%')
+        .height(40)
+        .fontSize(13)
+        .fontColor(BeatTheme.PRIMARY)
+        .backgroundColor(BeatTheme.PRIMARY_SOFT)
+        .borderRadius(20)
+        .onClick(() => {
+          this.reuseYesterday();
+        })
+    }
+    .width('100%')
+    .padding(18)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  /** 今日汇总卡：今日工时 / 今日收入 / 分段数 */
+  @Builder
+  todayCard() {
+    Row() {
+      Column({ space: 4 }) {
+        Text(this.todayHStr)
+          .fontSize(20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+        Text('今日工时')
+          .fontSize(12)
+          .fontColor(BeatTheme.TEXT2)
+      }
+      .layoutWeight(1)
+
+      Column({ space: 4 }) {
+        Text(this.todayEStr)
+          .fontSize(20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.PRIMARY)
+        Text('今日收入')
+          .fontSize(12)
+          .fontColor(BeatTheme.TEXT2)
+      }
+      .layoutWeight(1)
+
+      Column({ space: 4 }) {
+        Text(this.todayLapCount.toString())
+          .fontSize(20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+        Text('分段数')
+          .fontSize(12)
+          .fontColor(BeatTheme.TEXT2)
+      }
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+  }
+
+  /** 分段记录卡 */
+  @Builder
+  lapsCard() {
+    Column({ space: 10 }) {
+      Text('分段记录')
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(BeatTheme.TEXT)
+      if (this.laps.length === 0) {
+        Column({ space: 8 }) {
+          Text('⏱️')
+            .fontSize(24)
+            .width(46)
+            .height(46)
+            .textAlign(TextAlign.Center)
+            .backgroundColor(BeatTheme.PRIMARY_SOFT)
+            .borderRadius(23)
+          Text('开始计时后，点击「分段」记录每一段')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT)
+            .textAlign(TextAlign.Center)
+          Text('每段会按当前时薪自动计算收入，结束后自动汇总')
+            .fontSize(11)
+            .fontColor(BeatTheme.TEXT2)
+            .textAlign(TextAlign.Center)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 18, bottom: 18 })
+        .backgroundColor(BeatTheme.BG)
+        .borderRadius(14)
+      } else {
+        ForEach(this.laps, (l: BeatLap, idx: number) => {
+          Row() {
+            Column({ space: 2 }) {
+              Text(BeatFmt.fmtDuration(l.ms))
+                .fontSize(14)
+                .fontColor(BeatTheme.TEXT)
+                .fontFamily('monospace')
+              Text('¥' + l.rate.toFixed(2) + '/h')
+                .fontSize(11)
+                .fontColor(BeatTheme.TEXT2)
+            }
+            .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
+
+            Text(BeatFmt.money(l.earn))
+              .fontSize(15)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(BeatTheme.PRIMARY)
+          }
+          .width('100%')
+          .padding({ top: 8, bottom: 8 })
+          .border({ width: { bottom: 1 }, color: BeatTheme.BORDER })
+        }, (l: BeatLap, idx: number) => idx.toString() + '-' + l.ms.toString())
+      }
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 计时引导小贴士：分段为空时补充说明，避免宽屏右侧留白 */
+  @Builder
+  tipsCard() {
+    Column({ space: 8 }) {
+      Row({ space: 6 }) {
+        Text('💡')
+          .fontSize(14)
+        Text('计时小贴士')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.TEXT)
+      }
+      Text('· 开始计时后，按当前时薪实时估算收入')
+        .fontSize(11)
+        .fontColor(BeatTheme.TEXT2)
+        .lineHeight(18)
+      Text('· 点击「分段」记录关键时间点，可记录多次')
+        .fontSize(11)
+        .fontColor(BeatTheme.TEXT2)
+        .lineHeight(18)
+      Text('· 结束计时后自动保存为当天工时记录')
+        .fontSize(11)
+        .fontColor(BeatTheme.TEXT2)
+        .lineHeight(18)
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 页面主体：深色翻转时经 if/else 分支重建刷新配色；md/lg 双栏、sm 单列 */
   @Builder
   pageBody() {
     Scroll() {
       Column({ space: 14 }) {
-        // 计时圈圈卡片
-        Column({ space: 16 }) {
-          Text(this.statusLabel())
-            .fontSize(13)
-            .fontColor(this.statusColor())
-            .padding({ left: 12, right: 12, top: 4, bottom: 4 })
-            .backgroundColor(BeatTheme.PRIMARY_SOFT)
-            .borderRadius(12)
-          Stack() {
-            Progress({ value: this.ringProgress, total: 100, type: ProgressType.Ring })
-              .width(216)
-              .height(216)
-              .style({ strokeWidth: 12 })
-              .color(BeatTheme.PRIMARY)
-              .backgroundColor(BeatTheme.BORDER)
-            Column({ space: 6 }) {
-              Text(BeatFmt.fmtDuration(this.elapsedMs))
-                .fontSize(38)
-                .fontWeight(FontWeight.Bold)
-                .fontColor(this.store.settings.timeColor.length > 0 ? this.store.settings.timeColor : BeatTheme.TEXT)
-                .fontFamily('monospace')
-              Text('预计 ' + this.estimateStr)
-                .fontSize(15)
-                .fontColor(this.store.settings.moneyColor.length > 0 ? this.store.settings.moneyColor : BeatTheme.PRIMARY)
-                .fontWeight(FontWeight.Medium)
+        if (this.isWide()) {
+          Row({ space: 14 }) {
+            Column({ space: 14 }) {
+              this.timerCard()
             }
-          }
-          .width(216)
-          .height(216)
-          .onClick(() => {
-            this.openPaySheet();
-          })
-          Text('当前时薪 ' + this.rateStr)
-            .fontSize(13)
-            .fontColor(BeatTheme.TEXT2)
+            .layoutWeight(1)
 
-          Row({ space: 10 }) {
-            if (this.isIdle()) {
-              Button('开 始')
-                .width('100%')
-                .height(48)
-                .fontSize(16)
-                .fontWeight(FontWeight.Medium)
-                .backgroundColor(BeatTheme.PRIMARY)
-                .borderRadius(24)
-                .onClick(() => {
-                  this.startTimer();
-                })
-            } else {
-              Button(this.paused ? '继 续' : '暂 停')
-                .layoutWeight(1)
-                .height(48)
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .backgroundColor(this.paused ? BeatTheme.PRIMARY : BeatTheme.CARD)
-                .fontColor(this.paused ? Color.White : BeatTheme.TEXT)
-                .borderRadius(24)
-                .border({ width: 1, color: BeatTheme.BORDER })
-                .onClick(() => {
-                  if (this.paused) {
-                    this.startTimer();
-                  } else {
-                    this.pauseTimer();
-                  }
-                })
-              Button('分段')
-                .layoutWeight(1)
-                .height(48)
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .backgroundColor(this.running && !this.paused ? BeatTheme.CARD : BeatTheme.BG)
-                .fontColor(BeatTheme.TEXT2)
-                .borderRadius(24)
-                .border({ width: 1, color: BeatTheme.BORDER })
-                .onClick(() => {
-                  this.addLap();
-                })
-              Button('结束')
-                .layoutWeight(1)
-                .height(48)
-                .fontSize(15)
-                .fontWeight(FontWeight.Medium)
-                .backgroundColor(BeatTheme.RED)
-                .fontColor(Color.White)
-                .borderRadius(24)
-                .onClick(() => {
-                  this.stopTimer();
-                })
+            Column({ space: 14 }) {
+              this.todayCard()
+              this.lapsCard()
+              if (this.laps.length === 0) {
+                this.tipsCard()
+              }
             }
+            .layoutWeight(1)
           }
           .width('100%')
-
-          Button('沿用昨日工时')
-            .width('100%')
-            .height(40)
-            .fontSize(13)
-            .fontColor(BeatTheme.PRIMARY)
-            .backgroundColor(BeatTheme.PRIMARY_SOFT)
-            .borderRadius(20)
-            .onClick(() => {
-              this.reuseYesterday();
-            })
-        }
-        .width('100%')
-        .padding(18)
-        .backgroundColor(BeatTheme.CARD)
-        .borderRadius(20)
-        .alignItems(HorizontalAlign.Center)
-
-        // 今日汇总
-        Row() {
-          Column({ space: 4 }) {
-            Text(this.todayHStr)
-              .fontSize(20)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(BeatTheme.TEXT)
-            Text('今日工时')
-              .fontSize(12)
-              .fontColor(BeatTheme.TEXT2)
-          }
-          .layoutWeight(1)
-
-          Column({ space: 4 }) {
-            Text(this.todayEStr)
-              .fontSize(20)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(BeatTheme.PRIMARY)
-            Text('今日收入')
-              .fontSize(12)
-              .fontColor(BeatTheme.TEXT2)
-          }
-          .layoutWeight(1)
-
-          Column({ space: 4 }) {
-            Text(this.todayLapCount.toString())
-              .fontSize(20)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(BeatTheme.TEXT)
-            Text('分段数')
-              .fontSize(12)
-              .fontColor(BeatTheme.TEXT2)
-          }
-          .layoutWeight(1)
-        }
-        .width('100%')
-        .padding(16)
-        .backgroundColor(BeatTheme.CARD)
-        .borderRadius(20)
-
-        // 分段记录
-        Column({ space: 10 }) {
-          Text('分段记录')
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(BeatTheme.TEXT)
+          .alignItems(VerticalAlign.Top)
+        } else {
+          this.timerCard()
+          this.todayCard()
+          this.lapsCard()
           if (this.laps.length === 0) {
-            Text('暂无分段记录')
-              .fontSize(13)
-              .fontColor(BeatTheme.TEXT2)
-              .padding({ top: 6, bottom: 6 })
-          } else {
-            ForEach(this.laps, (l: BeatLap, idx: number) => {
-              Row() {
-                Column({ space: 2 }) {
-                  Text(BeatFmt.fmtDuration(l.ms))
-                    .fontSize(14)
-                    .fontColor(BeatTheme.TEXT)
-                    .fontFamily('monospace')
-                  Text('¥' + l.rate.toFixed(2) + '/h')
-                    .fontSize(11)
-                    .fontColor(BeatTheme.TEXT2)
-                }
-                .alignItems(HorizontalAlign.Start)
-                .layoutWeight(1)
-
-                Text(BeatFmt.money(l.earn))
-                  .fontSize(15)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(BeatTheme.PRIMARY)
-              }
-              .width('100%')
-              .padding({ top: 8, bottom: 8 })
-              .border({ width: { bottom: 1 }, color: BeatTheme.BORDER })
-            }, (l: BeatLap, idx: number) => idx.toString() + '-' + l.ms.toString())
+            this.tipsCard()
           }
         }
-        .width('100%')
-        .padding(16)
-        .backgroundColor(BeatTheme.CARD)
-        .borderRadius(20)
-        .alignItems(HorizontalAlign.Start)
       }
       .padding({ left: 16, right: 16, top: 8, bottom: 88 })
       .width('100%')

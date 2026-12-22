@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 日历排班页：月/周视图 + 班次设置 + 当日记录详情（编辑/标签/复制/删除）+ 关键字搜索
  * 节假日（红）/ 周末（橙）/ 调休补班（“班”标）/ 今日/选中/有记录样式
  */
@@ -8,6 +8,7 @@ import { BeatHoliday } from '../service/BeatHoliday';
 import { BeatHolidayService } from '../service/BeatHolidayService';
 import { BeatFmt } from '../utils/BeatFormat';
 import { BeatTheme } from '../utils/BeatTheme';
+import { BeatBreakpoint } from '../utils/BeatBreakpoint';
 import { BeatCalCell, BeatWorkRecord, BeatLap, BeatSyncFailInfo } from '../model/BeatModels';
 import { BeatSyncError } from '../utils/BeatSyncError';
 
@@ -35,6 +36,8 @@ export struct CalendarTab {
   @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
   /** 深色生效值：翻转时通过 if/else 分支销毁重建，重新读取 BeatTheme 调色板 */
   @StorageLink('beatDark') darkTheme: boolean = false;
+  /** 窗口宽度断点：折叠屏展开态（md/lg）日历 + 当日详情双栏布局 */
+  @StorageLink('beatBp') beatBp: number = 0;
 
   @State mode: string = 'month'; // month | week
   @State calYear: number = 2026;
@@ -838,263 +841,361 @@ export struct CalendarTab {
       backgroundColor: this.darkTheme ? BeatTheme.CARD : BeatTheme.CARD
     })
   }
+  /** 是否宽屏（md/lg）：日历页双栏布局 */
+  private isWide(): boolean {
+    return this.beatBp >= 1;
+  }
 
-  /** 页面主体：深色翻转时经 if/else 分支重建刷新配色 */
+  /** 搜索框（宽屏通栏 / 单列顶部） */
+  @Builder
+  searchField() {
+    TextInput({ placeholder: '搜索备注 / 标签 / 班次 / 日期…', text: this.searchQ })
+      .height(40)
+      .fontSize(13)
+      .fontColor(BeatTheme.TEXT)
+      .placeholderColor(BeatTheme.TEXT2)
+      .caretColor(BeatTheme.PRIMARY)
+      .backgroundColor(BeatTheme.CARD)
+      .borderRadius(20)
+      .padding({ left: 14, right: 14 })
+      .onChange((v: string) => {
+        this.searchQ = v;
+        this.computeHits();
+      })
+  }
+
+  /** 日历卡片：月份切换、月/周切换、星期表头与日期格 */
+  @Builder
+  calendarCard() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('<')
+          .fontSize(18)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+          .width(36)
+          .height(36)
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            this.shiftPeriod(-1);
+          })
+        Blank()
+        Text(this.labelStr)
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+        Blank()
+        Text('>')
+          .fontSize(18)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+          .width(36)
+          .height(36)
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            this.shiftPeriod(1);
+          })
+      }
+      .width('100%')
+
+      Row() {
+        Row({ space: 6 }) {
+          Text('月')
+            .fontSize(13)
+            .fontColor(this.mode === 'month' ? Color.White : BeatTheme.TEXT2)
+            .padding({ left: 14, right: 14, top: 5, bottom: 5 })
+            .backgroundColor(this.mode === 'month' ? BeatTheme.PRIMARY : BeatTheme.BG)
+            .borderRadius(14)
+            .onClick(() => {
+              this.setMode('month');
+            })
+          Text('周')
+            .fontSize(13)
+            .fontColor(this.mode === 'week' ? Color.White : BeatTheme.TEXT2)
+            .padding({ left: 14, right: 14, top: 5, bottom: 5 })
+            .backgroundColor(this.mode === 'week' ? BeatTheme.PRIMARY : BeatTheme.BG)
+            .borderRadius(14)
+            .onClick(() => {
+              this.setMode('week');
+            })
+        }
+        Blank()
+        Text('红=法定节假日 橙=周末')
+          .fontSize(11)
+          .fontColor(BeatTheme.TEXT2)
+      }
+      .width('100%')
+
+      // 星期表头
+      Row() {
+        ForEach(['日', '一', '二', '三', '四', '五', '六'], (w: string) => {
+          Text(w)
+            .fontSize(12)
+            .fontColor(BeatTheme.TEXT2)
+            .textAlign(TextAlign.Center)
+            .layoutWeight(1)
+        }, (w: string) => w)
+      }
+      .width('100%')
+
+      ForEach(this.cellRows, (row: BeatCalCell[], ri: number) => {
+        Row() {
+          ForEach(row, (cell: BeatCalCell) => {
+            Column({ space: 1 }) {
+              Row({ space: 2 }) {
+                Text(cell.dayNum.toString())
+                  .fontSize(15)
+                  .fontWeight(cell.isToday ? FontWeight.Bold : FontWeight.Normal)
+                  .fontColor(this.dayNumColor(cell))
+                if (cell.shift.length > 0) {
+                  Text(this.shiftShort(cell.shift))
+                    .fontSize(9)
+                    .fontColor(BeatTheme.PRIMARY)
+                    .backgroundColor(BeatTheme.PRIMARY_SOFT)
+                    .borderRadius(6)
+                    .padding({ left: 3, right: 3, top: 1, bottom: 1 })
+                }
+              }
+              if (cell.isMakeup) {
+                Text('班')
+                  .fontSize(8)
+                  .fontColor(BeatTheme.WARN)
+              } else if (cell.hasRecord) {
+                Text('·')
+                  .fontSize(12)
+                  .fontColor(BeatTheme.PRIMARY)
+              } else {
+                Text(' ')
+                  .fontSize(8)
+              }
+            }
+            .layoutWeight(1)
+            .height(46)
+            .justifyContent(FlexAlign.Center)
+            .backgroundColor(cell.ymd === this.selectedYmd ? BeatTheme.PRIMARY_SOFT : Color.Transparent)
+            .borderRadius(10)
+            .border({
+              width: cell.ymd === this.selectedYmd ? 1 : 0,
+              color: BeatTheme.PRIMARY
+            })
+            .onClick(() => {
+              this.selectDate(cell.ymd);
+            })
+          }, (cell: BeatCalCell) => cell.ymd + '-' + cell.shift + (cell.hasRecord ? '-r' : '')
+            + (cell.isMakeup ? '-b' : '') + (cell.isToday ? '-t' : ''))
+        }
+        .width('100%')
+      }, (row: BeatCalCell[], ri: number) => this.rowKey(row, ri))
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 搜索结果卡片（有关键字时才展示） */
+  @Builder
+  searchCard() {
+    if (this.searchQ.trim().length > 0) {
+      Column({ space: 8 }) {
+        Text('搜索结果（' + this.hits.length + ' 段）')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.TEXT)
+        if (this.hits.length === 0) {
+          Text('没有匹配的工时记录')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+        } else {
+          ForEach(this.hits, (hit: BeatSearchHit) => {
+            Column({ space: 6 }) {
+              Text(hit.ymd + ' ' + BeatFmt.fmtClock(hit.rec.start) + ' - ' + BeatFmt.fmtClock(hit.rec.end))
+                .fontSize(13)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(BeatTheme.TEXT)
+                .fontFamily('monospace')
+              this.recordCard(hit.ymd, hit.rec, false)
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Start)
+          }, (hit: BeatSearchHit) => hit.ymd + '-' + hit.rec.id)
+        }
+      }
+      .width('100%')
+      .padding(14)
+      .backgroundColor(BeatTheme.CARD)
+      .borderRadius(20)
+      .alignItems(HorizontalAlign.Start)
+    }
+  }
+
+  /** 当日详情卡片：选中日期、节假日/补班、班次标签与工时记录 */
+  @Builder
+  detailCard() {
+    Column({ space: 10 }) {
+      Row() {
+        Text(this.selectedYmd)
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+        Blank()
+        Button('新增记录')
+          .fontSize(12)
+          .height(28)
+          .padding({ left: 12, right: 12 })
+          .fontColor(BeatTheme.PRIMARY)
+          .backgroundColor(BeatTheme.PRIMARY_SOFT)
+          .borderRadius(14)
+          .onClick(() => {
+            this.openAdd();
+          })
+      }
+      .width('100%')
+      if (BeatHoliday.isHoliday(this.selectedYmd)) {
+        Text('法定节假日 · ' + BeatHoliday.holidayName(this.selectedYmd))
+          .fontSize(12)
+          .fontColor(BeatTheme.HOLIDAY)
+      } else if (BeatHoliday.isMakeupWorkday(this.selectedYmd)) {
+        Text('调休补班日')
+          .fontSize(12)
+          .fontColor(BeatTheme.WARN)
+      }
+
+      // 班次
+      Flex({ wrap: FlexWrap.Wrap }) {
+        Text('班次')
+          .fontSize(13)
+          .fontColor(BeatTheme.TEXT2)
+          .margin({ right: 8 })
+        ForEach(this.shifts, (s: BeatShiftInfo) => {
+          Text(s.label)
+            .fontSize(12)
+            .fontColor(this.selShift === s.key ? Color.White : BeatTheme.TEXT)
+            .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+            .backgroundColor(this.selShift === s.key ? BeatTheme.PRIMARY : BeatTheme.BG)
+            .borderRadius(13)
+            .margin({ right: 6, bottom: 6 })
+            .onClick(() => {
+              this.saveShift(s.key);
+            })
+        }, (s: BeatShiftInfo) => s.key)
+        Text('清除')
+          .fontSize(12)
+          .fontColor(this.selShift.length === 0 ? Color.White : BeatTheme.TEXT2)
+          .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+          .backgroundColor(this.selShift.length === 0 ? BeatTheme.PRIMARY : BeatTheme.BG)
+          .borderRadius(13)
+          .margin({ right: 6, bottom: 6 })
+          .onClick(() => {
+            this.saveShift('');
+          })
+      }
+      .width('100%')
+
+      if (this.selRecords.length === 0) {
+        Column({ space: 8 }) {
+          Text('🗓️')
+            .fontSize(24)
+            .width(46)
+            .height(46)
+            .textAlign(TextAlign.Center)
+            .backgroundColor(BeatTheme.PRIMARY_SOFT)
+            .borderRadius(23)
+          Text('这一天还没有工时记录')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT)
+            .textAlign(TextAlign.Center)
+          Text('点击右上角「新增记录」手动补录，或在计时页开始计时，结束后自动生成记录')
+            .fontSize(11)
+            .fontColor(BeatTheme.TEXT2)
+            .textAlign(TextAlign.Center)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 18, bottom: 18 })
+        .backgroundColor(BeatTheme.BG)
+        .borderRadius(14)
+      } else {
+        ForEach(this.selRecords, (rec: BeatWorkRecord) => {
+          this.recordCard(this.selectedYmd, rec, true)
+        }, (rec: BeatWorkRecord) => rec.id + '-' + rec.duration.toString())
+      }
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 记录引导小贴士：当日无工时时补充说明，避免宽屏右侧留白 */
+  @Builder
+  tipsCard() {
+    Column({ space: 8 }) {
+      Row({ space: 6 }) {
+        Text('💡')
+          .fontSize(14)
+        Text('记录小贴士')
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.TEXT)
+      }
+      Text('· 计时页结束计时后，会自动生成当天的工时记录')
+        .fontSize(11)
+        .fontColor(BeatTheme.TEXT2)
+        .lineHeight(18)
+      Text('· 点击「新增记录」可手动补录起止时间与备注')
+        .fontSize(11)
+        .fontColor(BeatTheme.TEXT2)
+        .lineHeight(18)
+      Text('· 给日期设置班次后，日历会用颜色标记排班')
+        .fontSize(11)
+        .fontColor(BeatTheme.TEXT2)
+        .lineHeight(18)
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 页面主体：深色翻转时经 if/else 分支重建刷新配色；md/lg 日历 + 详情双栏、sm 单列 */
   @Builder
   pageBody() {
     Scroll() {
       Column({ space: 12 }) {
-        // 搜索
-        TextInput({ placeholder: '搜索备注 / 标签 / 班次 / 日期…', text: this.searchQ })
-          .height(40)
-          .fontSize(13)
-          .fontColor(BeatTheme.TEXT)
-          .placeholderColor(BeatTheme.TEXT2)
-          .caretColor(BeatTheme.PRIMARY)
-          .backgroundColor(BeatTheme.CARD)
-          .borderRadius(20)
-          .padding({ left: 14, right: 14 })
-          .onChange((v: string) => {
-            this.searchQ = v;
-            this.computeHits();
-          })
+        this.searchField()
 
-        // 日历卡片
-        Column({ space: 10 }) {
-          Row() {
-            Text('<')
-              .fontSize(18)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(BeatTheme.TEXT)
-              .width(36)
-              .height(36)
-              .textAlign(TextAlign.Center)
-              .onClick(() => {
-                this.shiftPeriod(-1);
-              })
-            Blank()
-            Text(this.labelStr)
-              .fontSize(16)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(BeatTheme.TEXT)
-            Blank()
-            Text('>')
-              .fontSize(18)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(BeatTheme.TEXT)
-              .width(36)
-              .height(36)
-              .textAlign(TextAlign.Center)
-              .onClick(() => {
-                this.shiftPeriod(1);
-              })
-          }
-          .width('100%')
-
-          Row() {
-            Row({ space: 6 }) {
-              Text('月')
-                .fontSize(13)
-                .fontColor(this.mode === 'month' ? Color.White : BeatTheme.TEXT2)
-                .padding({ left: 14, right: 14, top: 5, bottom: 5 })
-                .backgroundColor(this.mode === 'month' ? BeatTheme.PRIMARY : BeatTheme.BG)
-                .borderRadius(14)
-                .onClick(() => {
-                  this.setMode('month');
-                })
-              Text('周')
-                .fontSize(13)
-                .fontColor(this.mode === 'week' ? Color.White : BeatTheme.TEXT2)
-                .padding({ left: 14, right: 14, top: 5, bottom: 5 })
-                .backgroundColor(this.mode === 'week' ? BeatTheme.PRIMARY : BeatTheme.BG)
-                .borderRadius(14)
-                .onClick(() => {
-                  this.setMode('week');
-                })
+        if (this.isWide()) {
+          Row({ space: 12 }) {
+            // 左栏：日历限宽（避免七天格子被拉得过宽）
+            Column() {
+              this.calendarCard()
             }
-            Blank()
-            Text('红=法定节假日 橙=周末')
-              .fontSize(11)
-              .fontColor(BeatTheme.TEXT2)
-          }
-          .width('100%')
+            .layoutWeight(1)
+            .constraintSize({ maxWidth: BeatBreakpoint.SHEET_MAX })
 
-          // 星期表头
-          Row() {
-            ForEach(['日', '一', '二', '三', '四', '五', '六'], (w: string) => {
-              Text(w)
-                .fontSize(12)
-                .fontColor(BeatTheme.TEXT2)
-                .textAlign(TextAlign.Center)
-                .layoutWeight(1)
-            }, (w: string) => w)
-          }
-          .width('100%')
-
-          ForEach(this.cellRows, (row: BeatCalCell[], ri: number) => {
-            Row() {
-              ForEach(row, (cell: BeatCalCell) => {
-                Column({ space: 1 }) {
-                  Row({ space: 2 }) {
-                    Text(cell.dayNum.toString())
-                      .fontSize(15)
-                      .fontWeight(cell.isToday ? FontWeight.Bold : FontWeight.Normal)
-                      .fontColor(this.dayNumColor(cell))
-                    if (cell.shift.length > 0) {
-                      Text(this.shiftShort(cell.shift))
-                        .fontSize(9)
-                        .fontColor(BeatTheme.PRIMARY)
-                        .backgroundColor(BeatTheme.PRIMARY_SOFT)
-                        .borderRadius(6)
-                        .padding({ left: 3, right: 3, top: 1, bottom: 1 })
-                    }
-                  }
-                  if (cell.isMakeup) {
-                    Text('班')
-                      .fontSize(8)
-                      .fontColor(BeatTheme.WARN)
-                  } else if (cell.hasRecord) {
-                    Text('·')
-                      .fontSize(12)
-                      .fontColor(BeatTheme.PRIMARY)
-                  } else {
-                    Text(' ')
-                      .fontSize(8)
-                  }
-                }
-                .layoutWeight(1)
-                .height(46)
-                .justifyContent(FlexAlign.Center)
-                .backgroundColor(cell.ymd === this.selectedYmd ? BeatTheme.PRIMARY_SOFT : Color.Transparent)
-                .borderRadius(10)
-                .border({
-                  width: cell.ymd === this.selectedYmd ? 1 : 0,
-                  color: BeatTheme.PRIMARY
-                })
-                .onClick(() => {
-                  this.selectDate(cell.ymd);
-                })
-              }, (cell: BeatCalCell) => cell.ymd + '-' + cell.shift + (cell.hasRecord ? '-r' : '')
-                + (cell.isMakeup ? '-b' : '') + (cell.isToday ? '-t' : ''))
+            // 右栏：搜索命中 + 当日记录
+            Column({ space: 12 }) {
+              this.searchCard()
+              this.detailCard()
+              if (this.selRecords.length === 0) {
+                this.tipsCard()
+              }
             }
-            .width('100%')
-          }, (row: BeatCalCell[], ri: number) => this.rowKey(row, ri))
-        }
-        .width('100%')
-        .padding(14)
-        .backgroundColor(BeatTheme.CARD)
-        .borderRadius(20)
-        .alignItems(HorizontalAlign.Start)
-
-        // 搜索结果
-        if (this.searchQ.trim().length > 0) {
-          Column({ space: 8 }) {
-            Text('搜索结果（' + this.hits.length + ' 段）')
-              .fontSize(14)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(BeatTheme.TEXT)
-            if (this.hits.length === 0) {
-              Text('没有匹配的工时记录')
-                .fontSize(13)
-                .fontColor(BeatTheme.TEXT2)
-            } else {
-              ForEach(this.hits, (hit: BeatSearchHit) => {
-                Column({ space: 6 }) {
-                  Text(hit.ymd + ' ' + BeatFmt.fmtClock(hit.rec.start) + ' - ' + BeatFmt.fmtClock(hit.rec.end))
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(BeatTheme.TEXT)
-                    .fontFamily('monospace')
-                  this.recordCard(hit.ymd, hit.rec, false)
-                }
-                .width('100%')
-                .alignItems(HorizontalAlign.Start)
-              }, (hit: BeatSearchHit) => hit.ymd + '-' + hit.rec.id)
-            }
+            .layoutWeight(1)
           }
           .width('100%')
-          .padding(14)
-          .backgroundColor(BeatTheme.CARD)
-          .borderRadius(20)
-          .alignItems(HorizontalAlign.Start)
-        }
-
-        // 当日详情
-        Column({ space: 10 }) {
-          Row() {
-            Text(this.selectedYmd)
-              .fontSize(15)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(BeatTheme.TEXT)
-            Blank()
-            Button('新增记录')
-              .fontSize(12)
-              .height(28)
-              .padding({ left: 12, right: 12 })
-              .fontColor(BeatTheme.PRIMARY)
-              .backgroundColor(BeatTheme.PRIMARY_SOFT)
-              .borderRadius(14)
-              .onClick(() => {
-                this.openAdd();
-              })
-          }
-          .width('100%')
-          if (BeatHoliday.isHoliday(this.selectedYmd)) {
-            Text('法定节假日 · ' + BeatHoliday.holidayName(this.selectedYmd))
-              .fontSize(12)
-              .fontColor(BeatTheme.HOLIDAY)
-          } else if (BeatHoliday.isMakeupWorkday(this.selectedYmd)) {
-            Text('调休补班日')
-              .fontSize(12)
-              .fontColor(BeatTheme.WARN)
-          }
-
-          // 班次
-          Flex({ wrap: FlexWrap.Wrap }) {
-            Text('班次')
-              .fontSize(13)
-              .fontColor(BeatTheme.TEXT2)
-              .margin({ right: 8 })
-            ForEach(this.shifts, (s: BeatShiftInfo) => {
-               Text(s.label)
-                 .fontSize(12)
-                 .fontColor(this.selShift === s.key ? Color.White : BeatTheme.TEXT)
-                 .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-                 .backgroundColor(this.selShift === s.key ? BeatTheme.PRIMARY : BeatTheme.BG)
-                 .borderRadius(13)
-                 .margin({ right: 6, bottom: 6 })
-                 .onClick(() => {
-                   this.saveShift(s.key);
-                 })
-             }, (s: BeatShiftInfo) => s.key)
-             Text('清除')
-               .fontSize(12)
-               .fontColor(this.selShift.length === 0 ? Color.White : BeatTheme.TEXT2)
-               .padding({ left: 12, right: 12, top: 5, bottom: 5 })
-               .backgroundColor(this.selShift.length === 0 ? BeatTheme.PRIMARY : BeatTheme.BG)
-               .borderRadius(13)
-               .margin({ right: 6, bottom: 6 })
-               .onClick(() => {
-                 this.saveShift('');
-               })
-          }
-          .width('100%')
-
+          .alignItems(VerticalAlign.Top)
+        } else {
+          this.calendarCard()
+          this.searchCard()
+          this.detailCard()
           if (this.selRecords.length === 0) {
-            Text('暂无工时记录')
-              .fontSize(13)
-              .fontColor(BeatTheme.TEXT2)
-          } else {
-            ForEach(this.selRecords, (rec: BeatWorkRecord) => {
-              this.recordCard(this.selectedYmd, rec, true)
-            }, (rec: BeatWorkRecord) => rec.id + '-' + rec.duration.toString())
+            this.tipsCard()
           }
         }
-        .width('100%')
-        .padding(14)
-        .backgroundColor(BeatTheme.CARD)
-        .borderRadius(20)
-        .alignItems(HorizontalAlign.Start)
       }
       .padding({ left: 16, right: 16, top: 8, bottom: 88 })
       .width('100%')

@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 统计页：今日/本周/本月/年度收入统计（支持标签筛选）+ 近 7 天收入柱状 + 本月简报
  * + 存钱目标（进度、达成通知）+ 薪资台账（按月登记应发/实发/到账状态）
  */
@@ -54,6 +54,8 @@ export struct StatsTab {
   @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
   /** 深色生效值：翻转时通过 if/else 分支销毁重建，重新读取 BeatTheme 调色板 */
   @StorageLink('beatDark') darkTheme: boolean = false;
+  /** 窗口宽度断点：折叠屏展开态（md/lg）两栏布局 */
+  @StorageLink('beatBp') beatBp: number = 0;
 
   @State tagOptions: string[] = [];
   @State tagIdx: number = 0;
@@ -950,8 +952,332 @@ export struct StatsTab {
       backgroundColor: this.darkTheme ? BeatTheme.CARD : BeatTheme.CARD
     })
   }
+  /** 是否宽屏（md/lg）：统计页两栏布局 */
+  private isWide(): boolean {
+    return this.beatBp >= 1;
+  }
 
-  /** 页面主体：深色翻转时经 if/else 分支重建刷新配色 */
+  /** 统计卡：今日 / 本周 / 本月 / 年度 */
+  @Builder
+  statsCard() {
+    Column({ space: 10 }) {
+      Row() {
+        this.statCell('今日', this.todayH, this.todayE)
+        this.statCell('本周', this.weekH, this.weekE)
+      }
+      .width('100%')
+      Row() {
+        this.statCell('本月', this.monthH, this.monthE)
+        this.statCell('年度', this.yearH, this.yearE)
+      }
+      .width('100%')
+      Text('本月出勤 ' + this.monthDays + ' 天 · 日均 ' + this.monthAvgH)
+        .fontSize(12)
+        .fontColor(BeatTheme.TEXT2)
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+  }
+
+  /** 近 7 天收入趋势 */
+  @Builder
+  trendCard() {
+    Column({ space: 10 }) {
+      Text('近 7 天收入趋势')
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(BeatTheme.TEXT)
+      ForEach(this.bars, (b: BeatBarPoint) => {
+        Column({ space: 4 }) {
+          Row() {
+            Text(b.label)
+              .fontSize(11)
+              .fontColor(BeatTheme.TEXT2)
+            Blank()
+            Text(BeatFmt.money(b.earn))
+              .fontSize(11)
+              .fontColor(b.earn > 0 ? BeatTheme.TEXT : BeatTheme.TEXT2)
+          }
+          .width('100%')
+          Row() {
+            Row()
+              .width((b.earn / this.maxBarEarn * 100).toFixed(1) + '%')
+              .height(8)
+              .backgroundColor(BeatTheme.PRIMARY)
+              .borderRadius(4)
+          }
+          .width('100%')
+          .height(8)
+          .backgroundColor(BeatTheme.BORDER)
+          .borderRadius(4)
+        }
+        .width('100%')
+      }, (b: BeatBarPoint) => b.label + '-' + b.earn.toString())
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 本月简报 */
+  @Builder
+  briefCard() {
+    Column({ space: 8 }) {
+      Text('本月简报')
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(BeatTheme.TEXT)
+      Row() {
+        Text('加班工时')
+          .fontSize(13)
+          .fontColor(BeatTheme.TEXT2)
+        Blank()
+        Text(this.briefOt)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.TEXT)
+      }
+      .width('100%')
+      Row() {
+        Text('周末出勤')
+          .fontSize(13)
+          .fontColor(BeatTheme.TEXT2)
+        Blank()
+        Text(this.briefWeekend)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.TEXT)
+      }
+      .width('100%')
+      Row() {
+        Text('节假日出勤')
+          .fontSize(13)
+          .fontColor(BeatTheme.TEXT2)
+        Blank()
+        Text(this.briefHoliday)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.TEXT)
+      }
+      .width('100%')
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 云端对账（API-STA-01 / STA-007） */
+  @Builder
+  reconCard() {
+    Column({ space: 10 }) {
+      Row() {
+        Text('云端对账')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.TEXT)
+        Blank()
+        Button(this.reconBusy ? '对账中…' : '开始对账')
+          .fontSize(12)
+          .height(30)
+          .padding({ left: 14, right: 14 })
+          .fontColor(BeatTheme.PRIMARY)
+          .backgroundColor(BeatTheme.PRIMARY_SOFT)
+          .borderRadius(15)
+          .enabled(!this.reconBusy)
+          .onClick(() => {
+            this.runRecon();
+          })
+      }
+      .width('100%')
+      Row({ space: 8 }) {
+        Button(this.reconFrom.length > 0 ? this.reconFrom : '起始日期')
+          .fontSize(12)
+          .height(32)
+          .layoutWeight(1)
+          .fontColor(BeatTheme.TEXT)
+          .backgroundColor(BeatTheme.BG)
+          .borderRadius(10)
+          .onClick(() => {
+            this.pickReconDate(true);
+          })
+        Text('至')
+          .fontSize(12)
+          .fontColor(BeatTheme.TEXT2)
+        Button(this.reconTo.length > 0 ? this.reconTo : '结束日期')
+          .fontSize(12)
+          .height(32)
+          .layoutWeight(1)
+          .fontColor(BeatTheme.TEXT)
+          .backgroundColor(BeatTheme.BG)
+          .borderRadius(10)
+          .onClick(() => {
+            this.pickReconDate(false);
+          })
+      }
+      .width('100%')
+      Text('标签：' + (this.currentTag().length > 0 ? this.currentTag() : '全部标签') +
+        ' · 仅核对差异，不修改本地数据')
+        .fontSize(11)
+        .fontColor(BeatTheme.TEXT2)
+        .width('100%')
+      if (this.reconError.length > 0) {
+        Text(this.reconError)
+          .fontSize(11)
+          .fontColor(BeatTheme.RED)
+          .width('100%')
+      }
+      if (this.reconRows.length > 0) {
+        Row() {
+          Text('指标')
+            .fontSize(11)
+            .fontColor(BeatTheme.TEXT2)
+            .width('25%')
+          Text('本地')
+            .fontSize(11)
+            .fontColor(BeatTheme.TEXT2)
+            .width('25%')
+          Text('云端')
+            .fontSize(11)
+            .fontColor(BeatTheme.TEXT2)
+            .width('25%')
+          Text('差异')
+            .fontSize(11)
+            .fontColor(BeatTheme.TEXT2)
+            .width('25%')
+        }
+        .width('100%')
+        ForEach(this.reconRows, (row: BeatReconRow) => {
+          Row() {
+            Text(row.label)
+              .fontSize(12)
+              .fontColor(BeatTheme.TEXT)
+              .width('25%')
+            Text(row.localText)
+              .fontSize(11)
+              .fontColor(BeatTheme.TEXT)
+              .width('25%')
+            Text(row.cloudText)
+              .fontSize(11)
+              .fontColor(BeatTheme.TEXT)
+              .width('25%')
+            Text(row.diffText)
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(row.same ? BeatTheme.SUCCESS : BeatTheme.WARN)
+              .width('25%')
+          }
+          .width('100%')
+          .padding({ top: 4, bottom: 4 })
+        }, (row: BeatReconRow) => row.label + row.localText + row.cloudText + row.diffText)
+        Text(this.reconDiffCount === 0 ? '本地与云端统计一致' : '存在 ' + this.reconDiffCount + ' 项差异')
+          .fontSize(11)
+          .fontColor(this.reconDiffCount === 0 ? BeatTheme.SUCCESS : BeatTheme.WARN)
+          .width('100%')
+      } else if (!this.reconBusy && this.reconError.length === 0) {
+        Text('选择日期范围后点击“开始对账”，比较本地与云端统计结果。')
+          .fontSize(11)
+          .fontColor(BeatTheme.TEXT2)
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 存钱目标 */
+  @Builder
+  goalsCard() {
+    Column({ space: 12 }) {
+      Row() {
+        Text('存钱目标')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.TEXT)
+        Blank()
+        Text('已攒 ' + this.earnedStr)
+          .fontSize(12)
+          .fontColor(BeatTheme.PRIMARY)
+      }
+      .width('100%')
+
+      if (this.goalViews.length === 0) {
+        Text('还没有目标，添加一个，看看离目标还有多远。')
+          .fontSize(13)
+          .fontColor(BeatTheme.TEXT2)
+      } else {
+        ForEach(this.goalViews, (v: BeatGoalView) => {
+          Column({ space: 6 }) {
+            Row() {
+              Text(v.goal.name)
+                .fontSize(14)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(BeatTheme.TEXT)
+              Blank()
+              Text(v.pct >= 100 ? '已达成' : v.pct.toFixed(1) + '%')
+                .fontSize(12)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(v.pct >= 100 ? BeatTheme.SUCCESS : BeatTheme.PRIMARY)
+            }
+            .width('100%')
+            Progress({ value: v.pct, total: 100, type: ProgressType.Linear })
+              .height(8)
+              .color(v.pct >= 100 ? BeatTheme.SUCCESS : BeatTheme.PRIMARY)
+              .backgroundColor(BeatTheme.BORDER)
+              .borderRadius(4)
+              .width('100%')
+            Row() {
+              Text(v.meta)
+                .fontSize(11)
+                .fontColor(BeatTheme.TEXT2)
+              Blank()
+              Text('还差 ' + BeatFmt.money(v.left))
+                .fontSize(11)
+                .fontColor(BeatTheme.TEXT2)
+            }
+            .width('100%')
+            if (v.goal.reward.length > 0) {
+              Text('奖励：' + v.goal.reward)
+                .fontSize(11)
+                .fontColor(BeatTheme.WARN)
+            }
+          }
+          .width('100%')
+          .padding(10)
+          .backgroundColor(BeatTheme.BG)
+          .borderRadius(12)
+          .alignItems(HorizontalAlign.Start)
+        }, (v: BeatGoalView) => v.goal.id.toString() + '-' + v.pct.toFixed(0))
+      }
+
+      Button('管理 / 添加目标')
+        .width('100%')
+        .height(40)
+        .fontSize(13)
+        .fontColor(BeatTheme.PRIMARY)
+        .backgroundColor(BeatTheme.PRIMARY_SOFT)
+        .borderRadius(20)
+        .onClick(() => {
+          this.sheetMode = 'goal';
+          this.sheetShow = true;
+        })
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  /** 页面主体：深色翻转时经 if/else 分支重建刷新配色；md/lg 两栏、sm 单列 */
   @Builder
   pageBody() {
     Scroll() {
@@ -1001,310 +1327,31 @@ export struct StatsTab {
         }
         .width('100%')
 
-        // 统计卡
-        Column({ space: 10 }) {
-          Row() {
-            this.statCell('今日', this.todayH, this.todayE)
-            this.statCell('本周', this.weekH, this.weekE)
-          }
-          .width('100%')
-          Row() {
-            this.statCell('本月', this.monthH, this.monthE)
-            this.statCell('年度', this.yearH, this.yearE)
-          }
-          .width('100%')
-          Text('本月出勤 ' + this.monthDays + ' 天 · 日均 ' + this.monthAvgH)
-            .fontSize(12)
-            .fontColor(BeatTheme.TEXT2)
-        }
-        .width('100%')
-        .padding(14)
-        .backgroundColor(BeatTheme.CARD)
-        .borderRadius(20)
-
-        // 近 7 天柱状
-        Column({ space: 10 }) {
-          Text('近 7 天收入趋势')
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(BeatTheme.TEXT)
-          ForEach(this.bars, (b: BeatBarPoint) => {
-            Column({ space: 4 }) {
-              Row() {
-                Text(b.label)
-                  .fontSize(11)
-                  .fontColor(BeatTheme.TEXT2)
-                Blank()
-                Text(BeatFmt.money(b.earn))
-                  .fontSize(11)
-                  .fontColor(b.earn > 0 ? BeatTheme.TEXT : BeatTheme.TEXT2)
-              }
-              .width('100%')
-              Row() {
-                Row()
-                  .width((b.earn / this.maxBarEarn * 100).toFixed(1) + '%')
-                  .height(8)
-                  .backgroundColor(BeatTheme.PRIMARY)
-                  .borderRadius(4)
-              }
-              .width('100%')
-              .height(8)
-              .backgroundColor(BeatTheme.BORDER)
-              .borderRadius(4)
+        if (this.isWide()) {
+          Row({ space: 12 }) {
+            Column({ space: 12 }) {
+              this.statsCard()
+              this.briefCard()
             }
-            .width('100%')
-          }, (b: BeatBarPoint) => b.label + '-' + b.earn.toString())
-        }
-        .width('100%')
-        .padding(14)
-        .backgroundColor(BeatTheme.CARD)
-        .borderRadius(20)
-        .alignItems(HorizontalAlign.Start)
+            .layoutWeight(1)
 
-        // 本月简报
-        Column({ space: 8 }) {
-          Text('本月简报')
-            .fontSize(15)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(BeatTheme.TEXT)
-          Row() {
-            Text('加班工时')
-              .fontSize(13)
-              .fontColor(BeatTheme.TEXT2)
-            Blank()
-            Text(this.briefOt)
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(BeatTheme.TEXT)
-          }
-          .width('100%')
-          Row() {
-            Text('周末出勤')
-              .fontSize(13)
-              .fontColor(BeatTheme.TEXT2)
-            Blank()
-            Text(this.briefWeekend)
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(BeatTheme.TEXT)
-          }
-          .width('100%')
-          Row() {
-            Text('节假日出勤')
-              .fontSize(13)
-              .fontColor(BeatTheme.TEXT2)
-            Blank()
-            Text(this.briefHoliday)
-              .fontSize(13)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(BeatTheme.TEXT)
-          }
-          .width('100%')
-        }
-        .width('100%')
-        .padding(14)
-        .backgroundColor(BeatTheme.CARD)
-        .borderRadius(20)
-        .alignItems(HorizontalAlign.Start)
-
-        // 云端对账（API-STA-01 / STA-007）
-        Column({ space: 10 }) {
-          Row() {
-            Text('云端对账')
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(BeatTheme.TEXT)
-            Blank()
-            Button(this.reconBusy ? '对账中…' : '开始对账')
-              .fontSize(12)
-              .height(30)
-              .padding({ left: 14, right: 14 })
-              .fontColor(BeatTheme.PRIMARY)
-              .backgroundColor(BeatTheme.PRIMARY_SOFT)
-              .borderRadius(15)
-              .enabled(!this.reconBusy)
-              .onClick(() => {
-                this.runRecon();
-              })
-          }
-          .width('100%')
-          Row({ space: 8 }) {
-            Button(this.reconFrom.length > 0 ? this.reconFrom : '起始日期')
-              .fontSize(12)
-              .height(32)
-              .layoutWeight(1)
-              .fontColor(BeatTheme.TEXT)
-              .backgroundColor(BeatTheme.BG)
-              .borderRadius(10)
-              .onClick(() => {
-                this.pickReconDate(true);
-              })
-            Text('至')
-              .fontSize(12)
-              .fontColor(BeatTheme.TEXT2)
-            Button(this.reconTo.length > 0 ? this.reconTo : '结束日期')
-              .fontSize(12)
-              .height(32)
-              .layoutWeight(1)
-              .fontColor(BeatTheme.TEXT)
-              .backgroundColor(BeatTheme.BG)
-              .borderRadius(10)
-              .onClick(() => {
-                this.pickReconDate(false);
-              })
-          }
-          .width('100%')
-          Text('标签：' + (this.currentTag().length > 0 ? this.currentTag() : '全部标签') +
-            ' · 仅核对差异，不修改本地数据')
-            .fontSize(11)
-            .fontColor(BeatTheme.TEXT2)
-            .width('100%')
-          if (this.reconError.length > 0) {
-            Text(this.reconError)
-              .fontSize(11)
-              .fontColor(BeatTheme.RED)
-              .width('100%')
-          }
-          if (this.reconRows.length > 0) {
-            Row() {
-              Text('指标')
-                .fontSize(11)
-                .fontColor(BeatTheme.TEXT2)
-                .width('25%')
-              Text('本地')
-                .fontSize(11)
-                .fontColor(BeatTheme.TEXT2)
-                .width('25%')
-              Text('云端')
-                .fontSize(11)
-                .fontColor(BeatTheme.TEXT2)
-                .width('25%')
-              Text('差异')
-                .fontSize(11)
-                .fontColor(BeatTheme.TEXT2)
-                .width('25%')
+            Column({ space: 12 }) {
+              this.trendCard()
+              this.reconCard()
             }
-            .width('100%')
-            ForEach(this.reconRows, (row: BeatReconRow) => {
-              Row() {
-                Text(row.label)
-                  .fontSize(12)
-                  .fontColor(BeatTheme.TEXT)
-                  .width('25%')
-                Text(row.localText)
-                  .fontSize(11)
-                  .fontColor(BeatTheme.TEXT)
-                  .width('25%')
-                Text(row.cloudText)
-                  .fontSize(11)
-                  .fontColor(BeatTheme.TEXT)
-                  .width('25%')
-                Text(row.diffText)
-                  .fontSize(11)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor(row.same ? BeatTheme.SUCCESS : BeatTheme.WARN)
-                  .width('25%')
-              }
-              .width('100%')
-              .padding({ top: 4, bottom: 4 })
-            }, (row: BeatReconRow) => row.label + row.localText + row.cloudText + row.diffText)
-            Text(this.reconDiffCount === 0 ? '本地与云端统计一致' : '存在 ' + this.reconDiffCount + ' 项差异')
-              .fontSize(11)
-              .fontColor(this.reconDiffCount === 0 ? BeatTheme.SUCCESS : BeatTheme.WARN)
-              .width('100%')
-          } else if (!this.reconBusy && this.reconError.length === 0) {
-            Text('选择日期范围后点击“开始对账”，比较本地与云端统计结果。')
-              .fontSize(11)
-              .fontColor(BeatTheme.TEXT2)
-              .width('100%')
-          }
-        }
-        .width('100%')
-        .padding(14)
-        .backgroundColor(BeatTheme.CARD)
-        .borderRadius(20)
-        .alignItems(HorizontalAlign.Start)
-
-        // 存钱目标
-        Column({ space: 12 }) {
-          Row() {
-            Text('存钱目标')
-              .fontSize(15)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(BeatTheme.TEXT)
-            Blank()
-            Text('已攒 ' + this.earnedStr)
-              .fontSize(12)
-              .fontColor(BeatTheme.PRIMARY)
+            .layoutWeight(1)
           }
           .width('100%')
+          .alignItems(VerticalAlign.Top)
 
-          if (this.goalViews.length === 0) {
-            Text('还没有目标，添加一个，看看离目标还有多远。')
-              .fontSize(13)
-              .fontColor(BeatTheme.TEXT2)
-          } else {
-            ForEach(this.goalViews, (v: BeatGoalView) => {
-              Column({ space: 6 }) {
-                Row() {
-                  Text(v.goal.name)
-                    .fontSize(14)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(BeatTheme.TEXT)
-                  Blank()
-                  Text(v.pct >= 100 ? '已达成' : v.pct.toFixed(1) + '%')
-                    .fontSize(12)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(v.pct >= 100 ? BeatTheme.SUCCESS : BeatTheme.PRIMARY)
-                }
-                .width('100%')
-                Progress({ value: v.pct, total: 100, type: ProgressType.Linear })
-                  .height(8)
-                  .color(v.pct >= 100 ? BeatTheme.SUCCESS : BeatTheme.PRIMARY)
-                  .backgroundColor(BeatTheme.BORDER)
-                  .borderRadius(4)
-                  .width('100%')
-                Row() {
-                  Text(v.meta)
-                    .fontSize(11)
-                    .fontColor(BeatTheme.TEXT2)
-                  Blank()
-                  Text('还差 ' + BeatFmt.money(v.left))
-                    .fontSize(11)
-                    .fontColor(BeatTheme.TEXT2)
-                }
-                .width('100%')
-                if (v.goal.reward.length > 0) {
-                  Text('奖励：' + v.goal.reward)
-                    .fontSize(11)
-                    .fontColor(BeatTheme.WARN)
-                }
-              }
-              .width('100%')
-              .padding(10)
-              .backgroundColor(BeatTheme.BG)
-              .borderRadius(12)
-              .alignItems(HorizontalAlign.Start)
-            }, (v: BeatGoalView) => v.goal.id.toString() + '-' + v.pct.toFixed(0))
-          }
-
-          Button('管理 / 添加目标')
-            .width('100%')
-            .height(40)
-            .fontSize(13)
-            .fontColor(BeatTheme.PRIMARY)
-            .backgroundColor(BeatTheme.PRIMARY_SOFT)
-            .borderRadius(20)
-            .onClick(() => {
-              this.sheetMode = 'goal';
-              this.sheetShow = true;
-            })
+          this.goalsCard()
+        } else {
+          this.statsCard()
+          this.trendCard()
+          this.briefCard()
+          this.reconCard()
+          this.goalsCard()
         }
-        .width('100%')
-        .padding(14)
-        .backgroundColor(BeatTheme.CARD)
-        .borderRadius(20)
-        .alignItems(HorizontalAlign.Start)
       }
       .padding({ left: 16, right: 16, top: 8, bottom: 88 })
       .width('100%')

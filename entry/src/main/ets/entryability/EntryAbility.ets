@@ -9,12 +9,17 @@ import { BeatTimerSync } from '../service/BeatTimerSync';
 import { BeatMigration } from '../service/BeatMigration';
 import { BeatPomo } from '../service/BeatPomo';
 import { BeatLegacyReminder } from '../service/BeatLegacyReminder';
+import { BeatBreakpoint } from '../utils/BeatBreakpoint';
 
 const DOMAIN = 0x0000;
 
 export default class EntryAbility extends UIAbility {
   /** 主窗口引用：供 onConfigurationUpdate 刷新系统栏内容色 */
   private win: window.Window | null = null;
+  /** 窗口尺寸变化监听引用（用于注销） */
+  private sizeChangeCb: ((size: window.Size) => void) | null = null;
+  /** 安全区变化监听引用（用于注销） */
+  private avoidAreaCb: ((options: window.AvoidAreaOptions) => void) | null = null;
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onCreate');
     EntryAbility.markReminderClick(want);
@@ -94,14 +99,37 @@ export default class EntryAbility extends UIAbility {
           .catch(() => {
           });
         this.applySystemBar(BeatTheme.isDark());
-        win.on('avoidAreaChange', () => {
+        // 折叠/展开、分屏、旋转均通过窗口尺寸变化驱动布局断点
+        const sizeCb = (size: window.Size): void => {
+          this.publishWindowMetrics(win);
+        };
+        this.sizeChangeCb = sizeCb;
+        win.on('windowSizeChange', sizeCb);
+        const avoidCb = (options: window.AvoidAreaOptions): void => {
           this.updateSafeInsets(win);
-        });
-        this.updateSafeInsets(win);
+        };
+        this.avoidAreaCb = avoidCb;
+        win.on('avoidAreaChange', avoidCb);
+        this.publishWindowMetrics(win);
       } catch (err) {
         hilog.error(DOMAIN, 'testTag', 'Failed to set immersive window. Cause: %{public}s', JSON.stringify(err));
       }
     });
+  }
+
+  /** 计算窗口宽度（vp）并发布宽度与断点，同时兜底刷新安全区 */
+  private publishWindowMetrics(win: window.Window): void {
+    try {
+      const disp: display.Display = display.getDefaultDisplaySync();
+      const scale: number = disp.densityPixels > 0 ? disp.densityPixels : 3;
+      const props: window.WindowProperties = win.getWindowProperties();
+      const widthVp: number = Math.round(props.windowRect.width / scale);
+      AppStorage.setOrCreate('beatWinW', widthVp);
+      AppStorage.setOrCreate('beatBp', BeatBreakpoint.bpValueOf(widthVp));
+    } catch (err) {
+      hilog.error(DOMAIN, 'testTag', 'Failed to publish window metrics. Cause: %{public}s', JSON.stringify(err));
+    }
+    this.updateSafeInsets(win);
   }
 
   /** 系统深浅色变化（运行期唯一可靠驱动，真机日志证实）：
@@ -156,6 +184,22 @@ export default class EntryAbility extends UIAbility {
   onWindowStageDestroy(): void {
     // Main window is destroyed, release UI related resources
     hilog.info(DOMAIN, 'testTag', '%{public}s', 'Ability onWindowStageDestroy');
+    if (this.win !== null) {
+      try {
+        if (this.sizeChangeCb !== null) {
+          this.win.off('windowSizeChange', this.sizeChangeCb);
+        }
+        if (this.avoidAreaCb !== null) {
+          this.win.off('avoidAreaChange', this.avoidAreaCb);
+        }
+      } catch (err) {
+        hilog.error(DOMAIN, 'testTag', 'Failed to unregister window listeners. Cause: %{public}s',
+          JSON.stringify(err));
+      }
+    }
+    this.sizeChangeCb = null;
+    this.avoidAreaCb = null;
+    this.win = null;
   }
 
   onForeground(): void {

@@ -5,6 +5,7 @@
  */
 import { BeatStore } from '../data/BeatStore';
 import { BeatTheme } from '../utils/BeatTheme';
+import { BeatBreakpoint } from '../utils/BeatBreakpoint';
 import { BeatVibro } from '../utils/BeatVibro';
 import { BeatToolItem, BeatToolCatalog } from './ToolCatalog';
 import { OtTool, HourlyTool, WorkdaysTool, WorthTool, NetPayTool } from './ToolSheets';
@@ -14,8 +15,11 @@ import { DateDiffTool, CountdownTool, AgeTool, PomoTool } from './ToolDateSheets
 import { BmiTool, BmrTool, DiscountTool, TipTool, PercentTool, TaxTool, LoanTool, WaterTool, CompoundTool, RentTool } from './ToolLifeSheets';
 import { ExchangeTool } from './ToolFxSheet';
 
-const GRID_COLS: number = 3;
 const CARD_ROW_GAP: number = 10; // 卡片底部间距（与 margin.bottom 一致）
+/** 卡片右侧间距（百分比，与 margin.right 一致） */
+const CARD_COL_GAP_PCT: number = 3.33;
+/** 宽屏多列时整行占宽上限（留 0.6% 余量，避免百分比取整导致换行） */
+const GRID_ROW_FILL_PCT: number = 99.4;
 
 @Component
 export struct ToolsTab {
@@ -24,6 +28,8 @@ export struct ToolsTab {
   @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
   /** 深色生效值：翻转时通过 if/else 分支销毁重建，重新读取 BeatTheme 调色板 */
   @StorageLink('beatDark') darkTheme: boolean = false;
+  /** 窗口宽度断点：折叠屏展开态（md/lg）增加网格列数 */
+  @StorageLink('beatBp') beatBp: number = 0;
 
   @State query: string = '';
   @State showTool: boolean = false;
@@ -37,6 +43,8 @@ export struct ToolsTab {
   @State dragOffY: number = 0;
   @State gridW: number = 0;
   @State cellH: number = 0;
+  /** 拖拽会话中冻结的列数（开合/断点变化不改变本次拖拽的几何基准） */
+  @State dragCols: number = 0;
 
   private store: BeatStore = BeatStore.getInstance();
 
@@ -102,8 +110,32 @@ export struct ToolsTab {
 
   // ==================== 槽位几何 ====================
 
+  /** 当前网格列数：拖拽会话进行中冻结为会话开始时的列数 */
+  private activeCols(): number {
+    if (this.dragId.length > 0 && this.dragCols > 0) {
+      return this.dragCols;
+    }
+    return BeatBreakpoint.toolColsOf(this.beatBp);
+  }
+
+  /** 单个槽位占宽（百分比）：sm 保持 1/3，宽屏多列按整行占宽均分 */
+  private colPitchPct(): number {
+    const cols: number = this.activeCols();
+    return cols <= 3 ? 100 / 3 : GRID_ROW_FILL_PCT / cols;
+  }
+
+  /** 卡片宽度（百分比）：sm 沿用 30%，宽屏按列数均分并预留卡间距 */
+  private cardWidthPct(): string {
+    const cols: number = this.activeCols();
+    if (cols <= 3) {
+      return '30%';
+    }
+    const w: number = (GRID_ROW_FILL_PCT - CARD_COL_GAP_PCT * cols) / cols;
+    return w.toFixed(2) + '%';
+  }
+
   private pitchX(): number {
-    return this.gridW > 0 ? this.gridW / GRID_COLS : 0;
+    return this.gridW > 0 ? this.gridW * this.colPitchPct() / 100 : 0;
   }
 
   private pitchY(): number {
@@ -111,11 +143,13 @@ export struct ToolsTab {
   }
 
   private slotX(i: number): number {
-    return (i % GRID_COLS) * this.pitchX();
+    const cols: number = this.activeCols();
+    return (i % cols) * this.pitchX();
   }
 
   private slotY(i: number): number {
-    return Math.floor(i / GRID_COLS) * this.pitchY();
+    const cols: number = this.activeCols();
+    return Math.floor(i / cols) * this.pitchY();
   }
 
   /** 拖拽中卡片位移 = 手指偏移 + 起始槽位 - 当前槽位（保持视觉连续） */
@@ -150,6 +184,8 @@ export struct ToolsTab {
     this.dragCurIdx = idx;
     this.dragOffX = 0;
     this.dragOffY = 0;
+    // 冻结本次拖拽会话的列数：会话中开合设备不改变槽位基准
+    this.dragCols = BeatBreakpoint.toolColsOf(this.beatBp);
     if (!this.editMode) {
       this.editMode = true;
       this.query = '';
@@ -170,9 +206,10 @@ export struct ToolsTab {
       return;
     }
     // 目标槽位：起始槽位 + 手指偏移折算
+    const cols: number = this.activeCols();
     const col: number = Math.round((this.slotX(this.dragFromIdx) + offX) / px);
     const row: number = Math.round((this.slotY(this.dragFromIdx) + offY) / py);
-    let target: number = row * GRID_COLS + col;
+    let target: number = row * cols + col;
     if (target < 0) {
       target = 0;
     }
@@ -208,6 +245,7 @@ export struct ToolsTab {
       this.dragCurIdx = -1;
       this.dragOffX = 0;
       this.dragOffY = 0;
+      this.dragCols = 0;
     });
     this.persistLayout();
   }
@@ -324,7 +362,7 @@ export struct ToolsTab {
           })
       }
     }
-    .width('30%')
+    .width(this.cardWidthPct())
     .padding({ top: 14, bottom: 12, left: 4, right: 4 })
     .margin({ right: '3.33%', bottom: CARD_ROW_GAP })
     .backgroundColor(BeatTheme.CARD)

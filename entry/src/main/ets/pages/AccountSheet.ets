@@ -14,6 +14,7 @@ import { router } from '@kit.ArkUI';
 import { BeatStore } from '../data/BeatStore';
 import { BeatFmt } from '../utils/BeatFormat';
 import { BeatTheme, PRIVACY_URL } from '../utils/BeatTheme';
+import { BeatBreakpoint } from '../utils/BeatBreakpoint';
 import { BeatHuaweiAuth } from '../api/BeatHuaweiAuth';
 import { BeatAuthApi } from '../api/BeatAuthApi';
 import { BeatApiError, BeatApiErrMsg, BeatLocalErr, BeatHttp } from '../api/BeatHttp';
@@ -611,7 +612,8 @@ export struct AccountSheet {
 
   build() {
     Scroll() {
-      Column({ space: 14 }) {
+      Row() {
+        Column({ space: 14 }) {
         if (!this.logged) {
           // ===== 未登录 =====
           Text('💰')
@@ -850,6 +852,11 @@ export struct AccountSheet {
       .width('100%')
       .padding({ left: 24, right: 24, top: 16, bottom: 28 })
       .alignItems(HorizontalAlign.Center)
+      // 折叠屏展开态：账号内容列限宽居中，避免文本行宽过长
+      .constraintSize({ maxWidth: BeatBreakpoint.sheetMax() })
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.Center)
     }
     .width('100%')
     .height('100%')

@@ -12,6 +12,7 @@ import { BeatStore } from '../data/BeatStore';
 import { BeatPayCalc } from '../service/BeatPayCalc';
 import { BeatReminder } from '../service/BeatReminder';
 import { BeatTheme } from '../utils/BeatTheme';
+import { BeatBreakpoint } from '../utils/BeatBreakpoint';
 import { BeatVibro } from '../utils/BeatVibro';
 import { BeatFmt } from '../utils/BeatFormat';
 import { ToolsManageSheet } from './ToolsManageSheet';
@@ -65,6 +66,8 @@ export struct SettingsSheet {
   @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
   /** 深色生效值：翻转时通过 if/else 分支销毁重建，重新读取 BeatTheme 调色板 */
   @StorageLink('beatDark') darkTheme: boolean = false;
+  /** 窗口宽度断点：折叠屏展开态（md/lg）内容限宽居中 */
+  @StorageLink('beatBp') beatBp: number = 0;
 
   private store: BeatStore = BeatStore.getInstance();
   /** 设置页滚动控制器：深色翻转经 if/else 重建页面后恢复滚动位置，避免跳回顶端 */
@@ -477,11 +480,12 @@ export struct SettingsSheet {
     })
   }
 
-  /** 页面主体：深色翻转时经 if/else 分支重建刷新配色 */
+  /** 页面主体：深色翻转时经 if/else 分支重建刷新配色；md/lg 内容限宽居中 */
   @Builder
   pageBody() {
     Scroll(this.themeScroller) {
-      Column({ space: 12 }) {
+      Row() {
+        Column({ space: 12 }) {
         this.headerBuilder()
         // 账号与同步
         Column({ space: 6 }) {
@@ -956,6 +960,10 @@ export struct SettingsSheet {
       }
       .padding({ left: 16, right: 16, top: 12, bottom: this.bottomPad })
       .width('100%')
+      .constraintSize({ maxWidth: BeatBreakpoint.sheetMax() })
+      }
+      .width('100%')
+      .justifyContent(FlexAlign.Center)
     }
     .width('100%')
     .height('100%')
@@ -967,17 +975,28 @@ export struct SettingsSheet {
   /** 半模态内容：按 sheetMode 切换（tools 工具箱管理 / collect 收集清单 / share 共享清单） */
   @Builder
   sheetBuilder() {
-    if (this.sheetMode === 'tools') {
-      ToolsManageSheet({
-        onToast: (msg: string) => {
-          this.onToast(msg);
+    // 折叠屏展开态：二级 Sheet 内容列限宽居中
+    Column() {
+      Column() {
+        if (this.sheetMode === 'tools') {
+          ToolsManageSheet({
+            onToast: (msg: string) => {
+              this.onToast(msg);
+            }
+          })
+        } else if (this.sheetMode === 'share') {
+          PrivacyListSheet({ mode: 'share' })
+        } else {
+          PrivacyListSheet({ mode: 'collect' })
         }
-      })
-    } else if (this.sheetMode === 'share') {
-      PrivacyListSheet({ mode: 'share' })
-    } else {
-      PrivacyListSheet({ mode: 'collect' })
+      }
+      .width('100%')
+      .height('100%')
+      .constraintSize({ maxWidth: BeatBreakpoint.sheetMax() })
     }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Center)
   }
 
   /** 打开隐私清单 Sheet（mode：'collect' 收集清单 / 'share' 共享清单），先切内容再弹层 */

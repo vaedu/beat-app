@@ -10,6 +10,7 @@ import { BeatStore } from '../data/BeatStore';
 import { BeatHoliday } from '../service/BeatHoliday';
 import { BeatMotiv } from '../service/BeatMotiv';
 import { BeatTheme } from '../utils/BeatTheme';
+import { BeatBreakpoint } from '../utils/BeatBreakpoint';
 import { BeatFmt } from '../utils/BeatFormat';
 import { BeatNotification } from '../model/BeatModels';
 import { BeatAuthApi } from '../api/BeatAuthApi';
@@ -60,10 +61,17 @@ struct Index {
   @StorageLink('beatReminderClick') @Watch('onReminderClick') reminderClick: number = 0;
   /** 深色生效值：翻转时通过 if/else 分支重建主题化区域，重新读取 BeatTheme 调色板 */
   @StorageLink('beatDark') darkTheme: boolean = false;
+  /** 窗口宽度断点（0=sm / 1=md / 2=lg）：折叠屏展开态触发限宽与双栏布局 */
+  @StorageLink('beatBp') beatBp: number = 0;
   private reminderClickHandled: number = 0;
 
   private tabsController: TabsController = new TabsController();
   private store: BeatStore = BeatStore.getInstance();
+
+  /** 主内容最大宽度（sm 不限宽，随窗口铺满，保持原手机布局） */
+  private contentMaxWidth(): number {
+    return BeatBreakpoint.contentMaxOf(this.beatBp);
+  }
 
   aboutToAppear(): void {
     this.setupDarkListener();
@@ -307,6 +315,8 @@ struct Index {
           .fontColor(BeatTheme.PRIMARY)
           .backgroundColor('#FFFFFF')
           .borderRadius(24)
+          // 折叠屏展开态：按钮限宽居中，保持适合点击的宽度
+          .constraintSize({ maxWidth: BeatBreakpoint.dialogMax() })
           .onClick(() => {
             this.welcomeShow = false;
           })
@@ -327,6 +337,8 @@ struct Index {
 
   @Builder
   notifBuilder() {
+    // 折叠屏展开态：内容列限宽居中，避免正文行宽过长
+    Column() {
     Column({ space: 12 }) {
       Row() {
         Text('通知中心')
@@ -414,6 +426,11 @@ struct Index {
     .width('100%')
     .height('100%')
     .padding({ left: 20, right: 20, top: 16, bottom: 24 })
+    .constraintSize({ maxWidth: BeatBreakpoint.sheetMax() })
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(HorizontalAlign.Center)
     .backgroundColor(BeatTheme.CARD)
   }
 
@@ -492,6 +509,8 @@ struct Index {
     }
     .margin({ left: 14, right: 14, bottom: this.safeBottom + 10 })
     .height(60)
+    // 折叠屏展开态：导航限宽并居中（600vp / 5 项 => 单项热区 120vp）
+    .constraintSize({ maxWidth: BeatBreakpoint.navMax() })
     .borderRadius(32)
     .backgroundEffect({
       radius: 40,
@@ -586,6 +605,8 @@ struct Index {
       }
       .width('100%')
       .height('100%')
+      // 折叠屏展开态：主内容限宽并水平居中（sm 档上限远大于屏幕宽度，保持原手机布局）
+      .constraintSize({ maxWidth: this.contentMaxWidth() })
 
       // ===== 液态玻璃浮动底部导航（沉浸式：避开手势条安全区） =====
       if (this.darkTheme) {
@@ -623,6 +644,8 @@ struct Index {
           .backgroundColor(BeatTheme.CARD)
           .borderRadius(20)
           .alignItems(HorizontalAlign.Center)
+          // 折叠屏展开态：激励词卡片限宽居中
+          .constraintSize({ maxWidth: BeatBreakpoint.dialogMax() })
         }
         .width('100%')
         .height('100%')
@@ -665,6 +688,8 @@ struct Index {
           .backgroundColor(BeatTheme.CARD)
           .borderRadius(20)
           .alignItems(HorizontalAlign.Center)
+          // 折叠屏展开态：引导卡片限宽居中
+          .constraintSize({ maxWidth: BeatBreakpoint.dialogMax() })
         }
         .width('100%')
         .height('100%')
