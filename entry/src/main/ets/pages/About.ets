@@ -7,6 +7,9 @@ import { router } from '@kit.ArkUI';
 import { bundleManager, common } from '@kit.AbilityKit';
 import { BeatTheme, PRIVACY_URL, AGREEMENT_URL } from '../utils/BeatTheme';
 
+/** 工信部 ICP 备案查询页（按规定备案号需可跳转至该页面） */
+const ICP_QUERY_URL: string = 'https://beian.miit.gov.cn/';
+
 @Entry
 @Component
 struct AboutPage {
@@ -108,9 +111,13 @@ struct AboutPage {
         }
         .width('100%')
         .justifyContent(FlexAlign.Center)
-        Text('ICP备案号：' + this.icpNumber)
+        Text('ICP备案号：' + this.icpNumber + ' >')
           .fontSize(11)
           .fontColor(BeatTheme.TEXT2)
+          .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+          .onClick(() => {
+            this.openUrl(ICP_QUERY_URL);
+          })
       }
       .width('100%')
       .padding({ bottom: this.safeBottom + 16 })
