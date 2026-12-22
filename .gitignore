@@ -15,3 +15,5 @@
 /.uicheck
 /config
 /文档
+/spec
+build-profile.json5
