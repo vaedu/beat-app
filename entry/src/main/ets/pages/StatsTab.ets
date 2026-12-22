@@ -754,9 +754,8 @@ export struct StatsTab {
 
   @Builder
   paySheetBuilder() {
-    Scroll() {
-      Column({ space: 14 }) {
-        Text('薪资台账')
+    Column({ space: 14 }) {
+      Text('薪资台账')
           .fontSize(17)
           .fontWeight(FontWeight.Bold)
           .fontColor(BeatTheme.TEXT)
@@ -922,11 +921,6 @@ export struct StatsTab {
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 12, bottom: 36 })
-    }
-    .width('100%')
-    .constraintSize({ maxHeight: '80%' })
-    .scrollBar(BarState.Off)
-    .edgeEffect(EdgeEffect.Spring)
   }
 
   /** 半模态内容：按 sheetMode 切换存钱目标 / 薪资台账（单节点单 bindSheet，避免多绑定冲突） */
