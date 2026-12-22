@@ -482,6 +482,37 @@ export struct StatsTab {
     });
   }
 
+  /** 月份选择：系统时间选择器仅展示年、月两列 */
+  private pickPayMonth(): void {
+    let selected: Date = new Date();
+    if (/^\d{4}-\d{2}$/.test(this.payMonthStr)) {
+      selected = new Date(Number(this.payMonthStr.substring(0, 4)), Number(this.payMonthStr.substring(5, 7)) - 1, 1);
+    }
+    DatePickerDialog.show({
+      start: new Date(2000, 0, 1),
+      end: new Date(2100, 11, 31),
+      selected: selected,
+      mode: DatePickerMode.YEAR_AND_MONTH,
+      onDateAccept: (value: Date) => {
+        this.payMonthStr = value.getFullYear() + '-' + BeatFmt.pad2(value.getMonth() + 1);
+      }
+    });
+  }
+
+  /** 发薪日选择：系统日期选择器 */
+  private pickPayDate(): void {
+    let selected: Date = new Date();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(this.payDateStr)) {
+      selected = BeatFmt.parseYmd(this.payDateStr);
+    }
+    DatePickerDialog.show({
+      selected: selected,
+      onDateAccept: (value: Date) => {
+        this.payDateStr = BeatFmt.fmtYmd(value);
+      }
+    });
+  }
+
   private async addPayroll(): Promise<void> {
     const monthReg: RegExp = /^\d{4}-\d{2}$/;
     if (!monthReg.test(this.payMonthStr)) {
@@ -805,19 +836,25 @@ export struct StatsTab {
 
         Row({ space: 12 }) {
           Column({ space: 6 }) {
-            Text('月份（YYYY-MM）')
+            Text('月份')
               .fontSize(13)
               .fontColor(BeatTheme.TEXT2)
-            TextInput({ text: this.payMonthStr, placeholder: '2026-11' })
-              .height(42)
-              .fontSize(14)
-              .fontColor(BeatTheme.TEXT)
-              .placeholderColor(BeatTheme.TEXT2)
-              .caretColor(BeatTheme.PRIMARY)
-              .backgroundColor(BeatTheme.BG)
-              .onChange((v: string) => {
-                this.payMonthStr = v;
-              })
+            Row() {
+              Text(this.payMonthStr.length > 0 ? this.payMonthStr : '选择年月')
+                .fontSize(14)
+                .fontColor(this.payMonthStr.length > 0 ? BeatTheme.TEXT : BeatTheme.TEXT2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .height(42)
+            .padding({ left: 12, right: 12 })
+            .backgroundColor(BeatTheme.BG)
+            .borderRadius(20)
+            .onClick(() => {
+              this.pickPayMonth();
+            })
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)
@@ -867,16 +904,22 @@ export struct StatsTab {
             Text('发薪日（可选）')
               .fontSize(13)
               .fontColor(BeatTheme.TEXT2)
-            TextInput({ text: this.payDateStr, placeholder: '2026-12-10' })
-              .height(42)
-              .fontSize(14)
-              .fontColor(BeatTheme.TEXT)
-              .placeholderColor(BeatTheme.TEXT2)
-              .caretColor(BeatTheme.PRIMARY)
-              .backgroundColor(BeatTheme.BG)
-              .onChange((v: string) => {
-                this.payDateStr = v;
-              })
+            Row() {
+              Text(this.payDateStr.length > 0 ? this.payDateStr : '选择日期')
+                .fontSize(14)
+                .fontColor(this.payDateStr.length > 0 ? BeatTheme.TEXT : BeatTheme.TEXT2)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+            }
+            .width('100%')
+            .height(42)
+            .padding({ left: 12, right: 12 })
+            .backgroundColor(BeatTheme.BG)
+            .borderRadius(20)
+            .onClick(() => {
+              this.pickPayDate();
+            })
           }
           .alignItems(HorizontalAlign.Start)
           .layoutWeight(1)

@@ -56,19 +56,6 @@ export class BeatTheme {
   /** Toggle 开关：圆点色（白点在灰轨道与主题色轨道上均可见） */
   static readonly SWITCH_POINT: string = '#FFFFFF';
 
-  /** 底部玻璃导航：背景 / 高光描边 / 阴影（液态玻璃质感：低不透明底 + 亮边高光） */
-  static get GLASS_BG(): string {
-    return BeatTheme.dark ? 'rgba(30,33,41,0.45)' : 'rgba(255,255,255,0.3)';
-  }
-
-  static get GLASS_BORDER(): string {
-    return BeatTheme.dark ? 'rgba(140,150,170,0.45)' : 'rgba(255,255,255,0.75)';
-  }
-
-  static get GLASS_SHADOW(): string {
-    return BeatTheme.dark ? 'rgba(0,0,0,0.5)' : 'rgba(31,35,41,0.15)';
-  }
-
   /** 状态栏 / 导航条内容色（沉浸式透明底 + 深浅色自适应图标） */
   static get SYS_BAR_CONTENT(): string {
     return BeatTheme.dark ? '#FFFFFF' : '#1F2329';

@@ -1,10 +1,10 @@
 /**
  * 主入口：初始化（BeatStore / BeatHoliday）、隐私政策弹窗（PRV-001）、
  * 顶部栏（通知铃铛）、五页 Tabs（计时 / 日历 / 统计 / 工具 / 我的）懒加载 +
- * 液态玻璃浮动底部导航（沉浸式安全区适配）、欢迎页全屏覆盖、新手引导、
+ * 沉浸光感胶囊底部页签栏（系统沉浸式材质 + 安全区适配）、欢迎页全屏覆盖、新手引导、
  * 通知中心 Sheet、Toast 与激励词弹层
  */
-import { window } from '@kit.ArkUI';
+import { window, uiMaterial } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BeatStore } from '../data/BeatStore';
 import { BeatHoliday } from '../service/BeatHoliday';
@@ -139,7 +139,18 @@ struct Index {
     BeatPomoRing.init(getContext(this));
     BeatPomo.getInstance().ensureRestored();
     this.inited = true;
+    this.preloadTabs();
     this.handleReminderClick();
+  }
+
+  /** 分帧预加载其余页签：避免首次切换时整页构建带来的卡顿与延迟感 */
+  private preloadTabs(): void {
+    for (let i = 1; i < 5; i++) {
+      const idx: number = i;
+      setTimeout(() => {
+        this.loadedTabs[idx] = true;
+      }, 120 + idx * 120);
+    }
   }
 
   /** 提醒通知点击后的会话校验（TMR-024/025） */
@@ -263,28 +274,30 @@ struct Index {
     return BeatFmt.fmtYmd(d) + ' ' + BeatFmt.fmtClock(t);
   }
 
+  /** 底部胶囊导航项（作为 Tabs 原生页签，选中态由 tabIdx 驱动） */
   @Builder
-  navCell(icon: string, label: string, idx: number) {
-    Column({ space: 2 }) {
-      Text(icon)
-        .fontSize(20)
-        .lineHeight(22)
-      Text(label)
-        .fontSize(11)
-        .fontColor(this.tabIdx === idx ? BeatTheme.PRIMARY : BeatTheme.TEXT2)
-        .fontWeight(this.tabIdx === idx ? FontWeight.Medium : FontWeight.Normal)
+  navTab(icon: string, label: string, idx: number) {
+    // 外层占满页签热区并垂直居中，内层固定高度避免高亮胶囊被页签栏顶部裁切
+    Column() {
+      Column({ space: 2 }) {
+        Text(icon)
+          .fontSize(20)
+          .lineHeight(22)
+        Text(label)
+          .fontSize(11)
+          .fontColor(this.tabIdx === idx ? BeatTheme.PRIMARY : BeatTheme.TEXT2)
+          .fontWeight(this.tabIdx === idx ? FontWeight.Medium : FontWeight.Normal)
+      }
+      .justifyContent(FlexAlign.Center)
+      .width('100%')
+      .height(40)
+      .borderRadius(20)
+      .backgroundColor(this.tabIdx === idx ? BeatTheme.PRIMARY_SOFT : Color.Transparent)
     }
     .justifyContent(FlexAlign.Center)
-    .layoutWeight(1)
-    .height(46)
-    .borderRadius(23)
-    .backgroundColor(this.tabIdx === idx ? BeatTheme.PRIMARY_SOFT : Color.Transparent)
-    .margin({ top: 7, bottom: 7 })
-    .onClick(() => {
-      this.loadedTabs[idx] = true;
-      this.tabIdx = idx;
-      this.tabsController.changeIndex(idx);
-    })
+    .width('100%')
+    .height('100%')
+    .padding({ left: 3, right: 3 })
   }
 
   @Builder
@@ -497,31 +510,6 @@ struct Index {
     .padding({ left: 16, right: 16, top: this.safeTop + 10, bottom: 8 })
   }
 
-  /** 液态玻璃浮动底部导航；深色翻转时经 if/else 分支重建刷新配色 */
-  @Builder
-  navBar() {
-    Row() {
-      this.navCell('⏱️', '计时', 0)
-      this.navCell('📅', '日历', 1)
-      this.navCell('📊', '统计', 2)
-      this.navCell('🧮', '工具', 3)
-      this.navCell('👤', '我的', 4)
-    }
-    .margin({ left: 14, right: 14, bottom: this.safeBottom + 10 })
-    .height(60)
-    // 折叠屏展开态：导航限宽并居中（600vp / 5 项 => 单项热区 120vp）
-    .constraintSize({ maxWidth: BeatBreakpoint.navMax() })
-    .borderRadius(32)
-    .backgroundEffect({
-      radius: 40,
-      saturation: 1.7,
-      brightness: 1.2,
-      color: BeatTheme.GLASS_BG
-    })
-    .border({ width: 1, color: BeatTheme.GLASS_BORDER })
-    .shadow({ radius: 16, color: BeatTheme.GLASS_SHADOW, offsetY: 4 })
-  }
-
   build() {
     Stack() {
       // ===== 主内容（全高，延伸到导航条后面，实现玻璃模糊） =====
@@ -547,6 +535,7 @@ struct Index {
                 })
               }
             }
+            .tabBar(this.navTab('⏱️', '计时', 0))
             TabContent() {
               if (this.loadedTabs[1]) {
                 CalendarTab({
@@ -556,6 +545,7 @@ struct Index {
                 })
               }
             }
+            .tabBar(this.navTab('📅', '日历', 1))
             TabContent() {
               if (this.loadedTabs[2]) {
                 StatsTab({
@@ -565,6 +555,7 @@ struct Index {
                 })
               }
             }
+            .tabBar(this.navTab('📊', '统计', 2))
             TabContent() {
               if (this.loadedTabs[3]) {
                 ToolsTab({
@@ -574,6 +565,7 @@ struct Index {
                 })
               }
             }
+            .tabBar(this.navTab('🧮', '工具', 3))
             TabContent() {
               if (this.loadedTabs[4]) {
                 MineTab({
@@ -583,10 +575,31 @@ struct Index {
                 })
               }
             }
+            .tabBar(this.navTab('👤', '我的', 4))
           }
-          .barHeight(0)
+          .barPosition(BarPosition.End)
+          .barMode(BarMode.Fixed)
+          .barHeight(60)
+          // 内容延伸到页签栏之后，由沉浸材质做实时模糊
+          .barOverlap(true)
+          .barBackgroundColor(Color.Transparent)
+          // 沉浸光感：悬浮胶囊页签栏 + 系统沉浸式材质（自适应深浅色与算力）
+          .barFloatingStyle({
+            barBottomMargin: this.safeBottom + 10,
+            barWidth: { mediumBarWidth: 560, largeBarWidth: 600 },
+            systemMaterial: new uiMaterial.ImmersiveMaterial({
+              style: uiMaterial.ImmersiveStyle.REGULAR,
+              applyShadow: true,
+              interactive: true
+            })
+          })
           .scrollable(false)
           .layoutWeight(1)
+          // 点击页签立即更新选中态，避免高亮跟随切换动画延迟
+          .onTabBarClick((index: number) => {
+            this.tabIdx = index;
+            this.loadedTabs[index] = true;
+          })
           .onChange((index: number) => {
             this.tabIdx = index;
             this.loadedTabs[index] = true;
@@ -607,13 +620,6 @@ struct Index {
       .height('100%')
       // 折叠屏展开态：主内容限宽并水平居中（sm 档上限远大于屏幕宽度，保持原手机布局）
       .constraintSize({ maxWidth: this.contentMaxWidth() })
-
-      // ===== 液态玻璃浮动底部导航（沉浸式：避开手势条安全区） =====
-      if (this.darkTheme) {
-        this.navBar()
-      } else {
-        this.navBar()
-      }
 
       // Toast 已改为系统级提示（getPromptAction().showToast），位于弹窗/Sheet 之上
 
