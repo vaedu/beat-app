@@ -9,6 +9,7 @@
  */
 import { BeatStore } from '../data/BeatStore';
 import { BeatTimerApi } from '../api/BeatTimerApi';
+import { BeatRequestGate } from '../api/BeatRequestGate';
 import { BeatTimerSync } from './BeatTimerSync';
 
 export class BeatSessionVerify {
@@ -17,6 +18,9 @@ export class BeatSessionVerify {
    * 返回 true 表示会话已被他端结束（本地计时状态已统一清理）。
    */
   static async verifyEndedElsewhere(): Promise<boolean> {
+    if (BeatRequestGate.isBackgroundPaused()) {
+      return false;
+    }
     const store: BeatStore = BeatStore.getInstance();
     const st = await store.loadTimerState();
     if (st === null) {

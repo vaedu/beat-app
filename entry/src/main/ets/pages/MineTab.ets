@@ -6,6 +6,7 @@
  */
 import { BeatStore } from '../data/BeatStore';
 import { BeatTheme } from '../utils/BeatTheme';
+import { BeatAccountGuard } from '../service/BeatAccountGuard';
 import { AccountSheet } from './AccountSheet';
 import { SettingsSheet } from './SettingsSheet';
 
@@ -26,6 +27,14 @@ export struct MineTab {
 
   aboutToAppear(): void {
     this.onVersionChange();
+  }
+
+  /** 打开账号管理半模态：先暂停后台请求与 Token 续期，避免旧 Token 被其他任务继续使用 */
+  private openAccount(): void {
+    if (!this.accountShow) {
+      BeatAccountGuard.pause();
+    }
+    this.accountShow = true;
   }
 
   onVersionChange(): void {
@@ -83,7 +92,7 @@ export struct MineTab {
         .backgroundColor('#FFFFFF')
         .borderRadius(16)
         .onClick(() => {
-          this.accountShow = true;
+          this.openAccount();
         })
     }
     .width('100%')
@@ -106,6 +115,7 @@ export struct MineTab {
       },
       onClose: () => {
         this.accountShow = false;
+        BeatAccountGuard.resume();
       }
     })
   }
@@ -117,7 +127,7 @@ export struct MineTab {
           this.onToast(msg);
         },
         onOpenAccount: () => {
-          this.accountShow = true;
+          this.openAccount();
         },
         bottomPad: 88,
         headerBuilder: (): void => {

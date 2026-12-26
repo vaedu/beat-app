@@ -21,6 +21,7 @@ import { BeatStore } from '../data/BeatStore';
 import { BeatMigrationApi } from '../api/BeatMigrationApi';
 import { BeatTokenStore } from '../api/BeatTokenStore';
 import { BeatApiError, BeatApiErrMsg, BeatLocalErr } from '../api/BeatHttp';
+import { BeatRequestGate } from '../api/BeatRequestGate';
 import {
   BeatMigrationCreateReq, BeatMigrationTask, BeatMigrationBatchReq, BeatMigrationBatchData,
   BeatMigrationRejectedItem, BeatMigrationCommitReq, BeatMigrationCommitData, BeatMigrationExport
@@ -40,6 +41,12 @@ export class BeatMigration {
   private static resuming: boolean = false;
   /** 迁移推进中深度（>0 表示推进中；手动入口与后台恢复互斥，内部递归重建不拦截） */
   private static advancing: number = 0;
+  /** 当前是否为静默后台恢复（账号管理期间只暂停后台恢复，不拦截账号页内手动迁移） */
+  private static backgroundResume: boolean = false;
+
+  private static isPausedBackground(): boolean {
+    return BeatMigration.backgroundResume && BeatRequestGate.isBackgroundPaused();
+  }
 
   /** MIG-012：本地存在未完成迁移状态时拦截新一轮计时（暂停后继续不受影响） */
   static async isMigrationBlocking(): Promise<boolean> {
@@ -104,11 +111,15 @@ export class BeatMigration {
     * 未初始化/未登录/未同意/无状态时自然跳过。
     */
   static async resumeSilently(): Promise<void> {
+    if (BeatRequestGate.isBackgroundPaused()) {
+      return;
+    }
     if (BeatMigration.resuming || BeatMigration.advancing > 0) {
       return;
     }
     BeatMigration.resuming = true;
     BeatMigration.advancing++;
+    BeatMigration.backgroundResume = true;
     try {
       const store: BeatStore = BeatStore.getInstance();
       let st: BeatMigrationState | null = null;
@@ -134,6 +145,7 @@ export class BeatMigration {
     } catch (e) {
       hilog.warn(DOMAIN, TAG, '迁移恢复异常：%{public}s', JSON.stringify(e));
     } finally {
+      BeatMigration.backgroundResume = false;
       BeatMigration.advancing--;
       BeatMigration.resuming = false;
     }
@@ -141,6 +153,9 @@ export class BeatMigration {
 
   /** 创建迁移任务（API-MIG-01）：三件套先持久化再创建，重试沿用同一值（幂等） */
   private static async createTask(): Promise<string> {
+    if (BeatMigration.isPausedBackground()) {
+      return '账号管理期间已暂停迁移';
+    }
     const store: BeatStore = BeatStore.getInstance();
     let st: BeatMigrationState | null = null;
     try {
@@ -186,6 +201,9 @@ export class BeatMigration {
 
   /** 查询迁移进度并按服务端状态分支（MIG-007/011），返回提示文案 */
   private static async recover(st: BeatMigrationState): Promise<string> {
+    if (BeatMigration.isPausedBackground()) {
+      return '账号管理期间已暂停迁移';
+    }
     const store: BeatStore = BeatStore.getInstance();
     try {
       const task: BeatMigrationTask = await BeatMigrationApi.get(st.migrationId);
@@ -213,6 +231,9 @@ export class BeatMigration {
     * CREATED/UPLOADING → 从 lastBatchNo+1 续传剩余批次后 commit。
     */
   private static async advance(st: BeatMigrationState): Promise<string> {
+    if (BeatMigration.isPausedBackground()) {
+      return '账号管理期间已暂停迁移';
+    }
     if (st.status === 'COMPLETED') {
       return '迁移已完成';
     }
@@ -250,6 +271,9 @@ export class BeatMigration {
     ex: BeatMigrationExport): Promise<string | null> {
     const store: BeatStore = BeatStore.getInstance();
     const total: number = Math.ceil(ex.items.length / MIG_BATCH_SIZE);
+    if (BeatMigration.isPausedBackground()) {
+      return '账号管理期间已暂停迁移';
+    }
     if (total === 0) {
       return '本机暂无游客数据，无需迁移';
     }
@@ -257,6 +281,9 @@ export class BeatMigration {
       return '本机数据过多（超过 ' + (MIG_BATCH_SIZE * MAX_MIG_BATCHES) + ' 条），请联系客服';
     }
     for (let batchNo: number = st.lastBatchNo + 1; batchNo <= total; batchNo++) {
+      if (BeatMigration.isPausedBackground()) {
+        return '账号管理期间已暂停迁移';
+      }
       const from: number = (batchNo - 1) * MIG_BATCH_SIZE;
       const to: number = batchNo * MIG_BATCH_SIZE > ex.items.length
         ? ex.items.length : batchNo * MIG_BATCH_SIZE;
@@ -315,6 +342,9 @@ export class BeatMigration {
     */
   private static async commitMigration(st: BeatMigrationState,
     ex: BeatMigrationExport): Promise<string> {
+    if (BeatMigration.isPausedBackground()) {
+      return '账号管理期间已暂停迁移';
+    }
     const store: BeatStore = BeatStore.getInstance();
     const req: BeatMigrationCommitReq = new BeatMigrationCommitReq();
     req.expectedCounts = st.expectedCounts;

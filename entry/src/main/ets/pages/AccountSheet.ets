@@ -6,6 +6,7 @@
  *   开启后新建/编辑的工时记录自动进入待同步队列并 Push（API-SYNC-01）
  * - 同步状态/对账（API-SYNC-03）：展示云端各类数据数量、最近上传/下载时间、活动计时会话
  * - 关闭并清除云端数据（API-SYNC-06，PRV-012）：二次确认 → 撤回同意 + 物理删除云端业务数据
+ * - 切换账号：重新拉起华为账号授权（复用登录接口），换取新 Token 覆盖本地登录态
  * - 退出登录（API-AUTH-03 本机 Token 吊销）/ 注销账号（API-AUTH-06，二次确认 + 7 天冷静期）
  * - 取消授权/暂不登录保持游客可用（AUTH-012）
  */
@@ -22,6 +23,7 @@ import { BeatApiConfig, BeatEnv } from '../api/BeatApiConfig';
 import { BeatSyncApi } from '../api/BeatSyncApi';
 import { BeatSync } from '../service/BeatSync';
 import { BeatMigration } from '../service/BeatMigration';
+import { BeatAccountGuard } from '../service/BeatAccountGuard';
 import { BeatMigrationState } from '../model/BeatModels';
 import { CloudDataDebugSheet } from './CloudDataDebugSheet';
 import {
@@ -181,6 +183,10 @@ export struct AccountSheet {
     this.refreshMigLabel();
     this.checkDebugMode();
     this.dbgEnvIdx = BeatApiConfig.currentEnv() === BeatEnv.PROD ? 1 : 0;
+  }
+
+  aboutToDisappear(): void {
+    BeatAccountGuard.resume();
   }
 
   /** 调试签名证书判定（appProvisionType=debug）：release 包不显示调试入口 */
@@ -515,6 +521,59 @@ export struct AccountSheet {
     }
   }
 
+  /** 切换账号：重新拉起华为账号授权（复用现有登录接口），授权码换取新 Token 并覆盖本地登录态 */
+  private async doSwitchAccount(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    try {
+      const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
+      await BeatHuaweiAuth.cancelAuthorization(ctx);
+      const code: string = await BeatHuaweiAuth.fetchAuthorizationCode(ctx, true);
+      const data: BeatLoginData = await BeatAuthApi.login('INTERACTIVE', code);
+      const prevUserId: string = this.store.account !== null ? this.store.account.userId : '';
+      const newUserId: string = data.user !== null && data.user.userId !== undefined
+        ? data.user.userId : '';
+      const accountChanged: boolean = prevUserId.length > 0 && newUserId.length > 0 &&
+        prevUserId !== newUserId;
+      await BeatAuthApi.applyLogin(data);
+      if (accountChanged) {
+        // 不同账号：重置上账号的同步队列/游标/版本与补录标志，避免旧账号同步状态串用
+        await this.store.syncResetLocalState();
+        await this.store.setSyncConsented(false, '');
+        await this.store.setSyncConsented(data.syncConsented === true, '');
+      }
+      let consented: boolean = this.store.syncConsented;
+      try {
+        const c: BeatSyncConsent = await BeatSyncApi.getConsent();
+        consented = c.consented;
+        await this.store.setSyncConsented(c.consented, c.consented ? c.currentPolicyVersion : '');
+      } catch (e) {
+        // 网络失败保持登录响应携带的同意状态
+      }
+      const nickname: string = this.store.account !== null
+        ? this.store.account.nickname : '华为用户';
+      if (accountChanged) {
+        await this.store.pushNotification('已切换账号', '当前登录账号：' + nickname +
+          (consented ? '，云同步已开启。' : '，可在账号管理中开启云同步。'));
+        this.onToast('已切换账号：' + nickname);
+      } else {
+        this.onToast('当前已是该账号');
+      }
+      this.sync();
+      this.onStateChanged();
+      this.refreshMigLabel();
+    } catch (e) {
+      const err: BeatApiError = e as BeatApiError;
+      if (err.code !== BeatLocalErr.USER_CANCEL) {
+        this.fail(e);
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
   private confirmLogout(): void {
     AlertDialog.show({
       title: '退出登录',
@@ -795,6 +854,19 @@ export struct AccountSheet {
           .padding({ left: 14, right: 14 })
           .backgroundColor(BeatTheme.BG)
           .borderRadius(14)
+
+          Button(this.busy ? '正在切换…' : '切换账号')
+            .width('100%')
+            .height(44)
+            .fontSize(15)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(BeatTheme.PRIMARY)
+            .backgroundColor(BeatTheme.BG)
+            .borderRadius(22)
+            .enabled(!this.busy)
+            .onClick(() => {
+              this.doSwitchAccount();
+            })
 
           Button('退出登录')
             .width('100%')

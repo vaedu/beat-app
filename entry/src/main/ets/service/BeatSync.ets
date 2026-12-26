@@ -32,6 +32,7 @@ import { BeatStore } from '../data/BeatStore';
 import { BeatTokenStore } from '../api/BeatTokenStore';
 import { BeatSyncApi } from '../api/BeatSyncApi';
 import { BeatApiError, BeatApiErrMsg, BeatLocalErr } from '../api/BeatHttp';
+import { BeatRequestGate } from '../api/BeatRequestGate';
 import {
   BeatSyncPushChange, BeatSyncPushReq, BeatSyncPushData, BeatSyncPushItemResult,
   BeatSyncWorkRecordPayload, BeatSyncSettingsPayload, BeatSyncPullData,
@@ -83,6 +84,8 @@ export class BeatSync {
   private static hooked: boolean = false;
   /** 初次上传（补录）执行中标志（防并发重入） */
   private static backfilling: boolean = false;
+  /** 账号管理期间暂停自动同步（后台循环与定时器不再发起请求；用户手动操作仍可执行） */
+  private static bgPaused: boolean = false;
   /** 他端结束感知（TMR-025/030）的 Pull 收集器：pullForRemoteEnd 期间非空，收集 Pull 读到的 WORK_RECORD 变更 */
   private static pullCollector: BeatSyncServerChange[] | null = null;
 
@@ -97,8 +100,33 @@ export class BeatSync {
     };
   }
 
+  /** 账号管理打开时暂停自动同步：取消在途定时器，后续后台触发不再发送请求 */
+  static pauseBackground(): void {
+    BeatSync.bgPaused = true;
+    if (BeatSync.timerId >= 0) {
+      clearTimeout(BeatSync.timerId);
+      BeatSync.timerId = -1;
+    }
+  }
+
+  /** 账号管理关闭后恢复自动同步：立即补跑一轮，接续暂停期间积压的变更 */
+  static resumeBackground(): void {
+    if (!BeatSync.bgPaused) {
+      return;
+    }
+    BeatSync.bgPaused = false;
+    BeatSync.scheduleNow();
+  }
+
+  private static isBackgroundPaused(): boolean {
+    return BeatSync.bgPaused || BeatRequestGate.isBackgroundPaused();
+  }
+
   /** 后台触发：异步执行推送循环，不阻塞调用方 */
   static scheduleNow(): void {
+    if (BeatSync.isBackgroundPaused()) {
+      return;
+    }
     BeatSync.init();
     BeatSync.runGuarded().catch((e: object) => {
       hilog.error(DOMAIN, TAG, 'sync loop failed: %{public}s', JSON.stringify(e));
@@ -118,13 +146,13 @@ export class BeatSync {
     // 手动同步：清零 pending 行的退避时间——之前推送失败的行在退避窗口内不到期，
     // 不清零时点"立即同步"会无请求可发，表现为"推送无反应"
     await store.syncForceDuePending();
-    let s: BeatSyncSummary = await BeatSync.runGuarded();
+    let s: BeatSyncSummary = await BeatSync.runGuarded(true);
     let after: BeatSyncQueueStats = await store.syncQueueCounts();
     // 边缘场景：首轮可能合入已过推送循环的在途轮（其 syncDueBatch 早于本次强制到期），
     // 刚清零退避的行未被推出——补跑一轮确保手动同步真正推送
     if (s.synced === 0 && after.pending > 0 && !s.consentMissing && s.lastError.length === 0) {
       await store.syncForceDuePending();
-      s = await BeatSync.runGuarded();
+      s = await BeatSync.runGuarded(true);
       after = await store.syncQueueCounts();
     }
     if (s.consentMissing) {
@@ -158,12 +186,12 @@ export class BeatSync {
   }
 
   /** 同步互斥：已有在途同步轮时复用同一轮（等待其完成并采用其结果），不静默返回空结果 */
-  private static runGuarded(): Promise<BeatSyncSummary> {
+  private static runGuarded(allowWhilePaused: boolean = false): Promise<BeatSyncSummary> {
     const inflight: Promise<BeatSyncSummary> | null = BeatSync.runningPromise;
     if (inflight !== null) {
       return inflight;
     }
-    const p: Promise<BeatSyncSummary> = BeatSync.run().catch((e: object) => {
+    const p: Promise<BeatSyncSummary> = BeatSync.run(allowWhilePaused).catch((e: object) => {
       // run() 未捕获异常（如本地库异常）：不向调用方抛出，手动/后台触发均安全落地
       hilog.error(DOMAIN, TAG, 'sync run failed: %{public}s', JSON.stringify(e));
       const fallback: BeatSyncSummary = new BeatSyncSummary();
@@ -185,6 +213,9 @@ export class BeatSync {
    * 未登录/未同意云同步或同步互斥（已有同步在途）时返回空数组。
    */
   static async pullForRemoteEnd(): Promise<BeatSyncServerChange[]> {
+    if (BeatSync.isBackgroundPaused()) {
+      return [];
+    }
     BeatSync.init();
     const store: BeatStore = BeatStore.getInstance();
     if (!store.isLogged() || !store.syncConsented) {
@@ -243,12 +274,20 @@ export class BeatSync {
   }
 
   /** 推送循环：逐批推送直到无可推变更或遇到失败 */
-  private static async run(): Promise<BeatSyncSummary> {
+  private static async run(allowWhilePaused: boolean = false): Promise<BeatSyncSummary> {
     const store: BeatStore = BeatStore.getInstance();
     const out: BeatSyncSummary = new BeatSyncSummary();
+    if (!allowWhilePaused && BeatSync.isBackgroundPaused()) {
+      hilog.info(DOMAIN, TAG, 'sync 循环跳过：账号管理期间暂停后台同步');
+      return out;
+    }
     // 兜底：开启云同步后的初次上传（补录）未执行时先入队历史数据
     await BeatSync.ensureBackfill();
     for (let iter: number = 0; iter < MAX_LOOPS; iter++) {
+      if (!allowWhilePaused && BeatSync.isBackgroundPaused()) {
+        hilog.info(DOMAIN, TAG, 'sync 循环退出：账号管理期间暂停后台同步');
+        break;
+      }
       if (!store.isLogged() || !store.syncConsented) {
         hilog.info(DOMAIN, TAG, 'sync 循环退出：未登录或未同意云同步');
         break;
@@ -286,9 +325,10 @@ export class BeatSync {
     }
     // Push 结束后执行 Pull（文档 3.4 第 4 步：队列清空后 Pull；含失败残留时也拉取，
     // 失败项本地有未上传修改会被 Pull 跳过规则保护，不会覆盖本地编辑）
-    if (store.isLogged() && store.syncConsented && !out.consentMissing) {
+    if (store.isLogged() && store.syncConsented && !out.consentMissing &&
+      (allowWhilePaused || !BeatSync.isBackgroundPaused())) {
       try {
-        await BeatSync.pullAll(out);
+        await BeatSync.pullAll(out, allowWhilePaused);
       } catch (e) {
         hilog.error(DOMAIN, TAG, 'pull loop failed: %{public}s', JSON.stringify(e));
       }
@@ -311,10 +351,15 @@ export class BeatSync {
    * 20009 → 停止并引导开启云同步；网络等其它错误 → 中止本轮，等待下一触发点
    * （启动/回前台/入队/手动同步）重试。Pull 响应里本设备自己的变更由版本比对在应用层跳过。
    */
-  private static async pullAll(out: BeatSyncSummary): Promise<void> {
+  private static async pullAll(out: BeatSyncSummary,
+    allowWhilePaused: boolean = false): Promise<void> {
     const store: BeatStore = BeatStore.getInstance();
     let fullResynced: boolean = false;
     for (let page: number = 0; page < MAX_PULL_PAGES; page++) {
+      if (!allowWhilePaused && BeatSync.isBackgroundPaused()) {
+        hilog.info(DOMAIN, TAG, 'pull 中止：账号管理期间暂停后台同步');
+        break;
+      }
       const cursor: string = await store.syncGetCursor();
       let data: BeatSyncPullData;
       try {
@@ -649,7 +694,7 @@ export class BeatSync {
     if (outcome.requeued === 0) {
       return '已清理 ' + outcome.dropped + ' 条无效失败项（记录已删除且从未同步）';
     }
-    const s: BeatSyncSummary = await BeatSync.runGuarded();
+    const s: BeatSyncSummary = await BeatSync.runGuarded(true);
     let msg: string = '已重试 ' + outcome.requeued + ' 条：成功 ' + s.synced + ' 条';
     if (s.rejected > 0) {
       msg += '，' + s.rejected + ' 条仍被拒绝';
@@ -785,6 +830,9 @@ export class BeatSync {
   }
 
   private static scheduleTimer(delayMs: number): void {
+    if (BeatSync.isBackgroundPaused()) {
+      return;
+    }
     if (BeatSync.timerId >= 0) {
       return;
     }

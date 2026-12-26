@@ -23,6 +23,32 @@ export class BeatAuthKitErr {
 
 export class BeatHuaweiAuth {
   /**
+   * 取消应用当前的华为账号授权（切换账号前调用）：
+   * 已授权状态下直接发起授权请求会被系统静默返回缓存授权码、不拉起页面；
+   * 先取消授权再以 forceAuthorization=true 请求授权，才会重新拉起系统授权页。
+   * 未授权/未登录等失败场景无需中断，继续执行后续授权流程。
+   */
+  static async cancelAuthorization(ctx: common.UIAbilityContext): Promise<void> {
+    const provider: authentication.HuaweiIDProvider = new authentication.HuaweiIDProvider();
+    const req: authentication.CancelAuthorizationRequest = provider.createCancelAuthorizationRequest();
+    req.state = util.generateRandomUUID();
+    const controller: authentication.AuthenticationController =
+      new authentication.AuthenticationController(ctx);
+    try {
+      const resp: authentication.AuthenticationResponse = await controller.executeRequest(req);
+      const cancelResp: authentication.CancelAuthorizationResponse =
+        resp as authentication.CancelAuthorizationResponse;
+      const reqState: string = req.state ?? '';
+      const respState: string = cancelResp.state ?? '';
+      if (reqState.length > 0 && respState.length > 0 && reqState !== respState) {
+        return;
+      }
+    } catch (e) {
+      // 未授权/未登录等场景无需取消授权，继续走授权流程
+    }
+  }
+
+  /**
     * 获取华为账号授权码（携带 profile scope，使后端可换取头像昵称）。
     * 失败抛 BeatApiError（code 用 BeatLocalErr / Account Kit 归一码）。
     */

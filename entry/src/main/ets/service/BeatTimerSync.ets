@@ -38,6 +38,7 @@ import { BeatStore } from '../data/BeatStore';
 import { BeatTokenStore } from '../api/BeatTokenStore';
 import { BeatTimerApi } from '../api/BeatTimerApi';
 import { BeatApiError, BeatLocalErr } from '../api/BeatHttp';
+import { BeatRequestGate } from '../api/BeatRequestGate';
 import {
   BeatApiTimerSession,
   BeatApiTimerSegment,
@@ -821,6 +822,9 @@ export class BeatTimerSync {
    * onConflict 仅对 START 的 409/50001 生效（UI 三选项弹窗）；无回调时置冲突挂起并通知。
    */
   static async flush(onConflict: ((other: BeatApiTimerSession) => void) | null): Promise<void> {
+    if (BeatRequestGate.isBackgroundPaused()) {
+      return;
+    }
     const store: BeatStore = BeatStore.getInstance();
     if (BeatTimerSync.running) {
       return;
@@ -828,6 +832,9 @@ export class BeatTimerSync {
     BeatTimerSync.running = true;
     try {
       for (let round: number = 0; round < 64; round++) {
+        if (BeatRequestGate.isBackgroundPaused()) {
+          break;
+        }
         if (BeatTimerSync.conflictPending) {
           break;
         }

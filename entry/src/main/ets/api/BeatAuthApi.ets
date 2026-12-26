@@ -10,8 +10,9 @@
 import { http } from '@kit.NetworkKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { bundleManager } from '@kit.AbilityKit';
-import { BeatHttp, BeatApiError } from './BeatHttp';
+import { BeatHttp, BeatApiError, BeatLocalErr } from './BeatHttp';
 import { BeatTokenStore } from './BeatTokenStore';
+import { BeatRequestGate } from './BeatRequestGate';
 import { BeatStore } from '../data/BeatStore';
 import {
   BeatApiDevice, BeatApiUser, BeatLoginReq, BeatLoginData, BeatLoginEnvelope,
@@ -62,6 +63,10 @@ export class BeatAuthApi {
 
   /** API-AUTH-02：Refresh Token 续期（每次轮换，旧 Token 作废） */
   static async refresh(): Promise<BeatRefreshData> {
+    if (BeatRequestGate.isBackgroundPaused()) {
+      throw new BeatApiError(BeatLocalErr.CANCELLED, '账号管理期间暂停 Token 续期');
+    }
+    const epoch: number = BeatRequestGate.currentEpoch();
     const refreshToken: string = await BeatTokenStore.getRefreshToken();
     if (refreshToken.length === 0) {
       throw new BeatApiError(-22, '本地无 Refresh Token');
@@ -71,6 +76,9 @@ export class BeatAuthApi {
     req.deviceId = await BeatTokenStore.getDeviceId();
     const text: string = await BeatHttp.send(http.RequestMethod.POST, '/auth/token/refresh',
       JSON.stringify(req), false);
+    if (BeatRequestGate.currentEpoch() !== epoch || BeatRequestGate.isBackgroundPaused()) {
+      throw new BeatApiError(BeatLocalErr.CANCELLED, '账号已切换，本次续期作废');
+    }
     const env: BeatRefreshEnvelope = JSON.parse(text) as BeatRefreshEnvelope;
     if (env.code !== 0 || env.data === null || env.data === undefined) {
       throw new BeatApiError(env.code, env.message, 200);
@@ -123,22 +131,41 @@ export class BeatAuthApi {
 
   /** 带鉴权请求：Access Token 过期（HTTP 401）时先续期再重试一次（供其他 API 模块复用） */
   static async authed(fn: () => Promise<string>): Promise<string> {
+    const epoch: number = BeatRequestGate.currentEpoch();
     try {
-      return await fn();
+      const text: string = await fn();
+      if (BeatRequestGate.currentEpoch() !== epoch) {
+        throw new BeatApiError(BeatLocalErr.CANCELLED, '账号已切换，旧请求响应作废');
+      }
+      return text;
     } catch (e) {
+      if (BeatRequestGate.currentEpoch() !== epoch) {
+        throw new BeatApiError(BeatLocalErr.CANCELLED, '账号已切换，旧请求响应作废');
+      }
       const err: BeatApiError = e as BeatApiError;
       if (err.httpStatus !== 401) {
         throw err;
       }
+      if (BeatRequestGate.isBackgroundPaused()) {
+        throw new BeatApiError(BeatLocalErr.CANCELLED, '账号管理期间暂停 Token 续期');
+      }
       const data: BeatRefreshData = await BeatAuthApi.refresh();
+      if (BeatRequestGate.currentEpoch() !== epoch) {
+        throw new BeatApiError(BeatLocalErr.CANCELLED, '账号已切换，本次续期作废');
+      }
       await BeatTokenStore.saveTokens(data.accessToken, data.refreshToken);
       BeatHttp.setAccessToken(data.accessToken);
-      return await fn();
+      const retryText: string = await fn();
+      if (BeatRequestGate.currentEpoch() !== epoch) {
+        throw new BeatApiError(BeatLocalErr.CANCELLED, '账号已切换，旧请求响应作废');
+      }
+      return retryText;
     }
   }
 
   /** 登录成功后的本地落地：Token 入 Asset Store，账号信息入本地库 */
   static async applyLogin(data: BeatLoginData): Promise<void> {
+    BeatRequestGate.nextEpoch();
     await BeatTokenStore.saveTokens(data.accessToken, data.refreshToken);
     BeatHttp.setAccessToken(data.accessToken);
     const user: BeatApiUser | null = data.user;
@@ -196,6 +223,7 @@ export class BeatAuthApi {
 
   /** 清除本地登录态（Token + 账号信息，不影响游客数据） */
   static async clearLocal(): Promise<void> {
+    BeatRequestGate.nextEpoch();
     BeatHttp.clearAccessToken();
     await BeatTokenStore.clearAll();
     await BeatStore.getInstance().logout();
@@ -213,7 +241,11 @@ export class BeatAuthApi {
       return false;
     }
     try {
+      const epoch: number = BeatRequestGate.currentEpoch();
       const data: BeatRefreshData = await BeatAuthApi.refresh();
+      if (BeatRequestGate.currentEpoch() !== epoch) {
+        return false;
+      }
       await BeatTokenStore.saveTokens(data.accessToken, data.refreshToken);
       BeatHttp.setAccessToken(data.accessToken);
       const store: BeatStore = BeatStore.getInstance();

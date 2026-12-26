@@ -9,6 +9,7 @@
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BeatStore } from '../data/BeatStore';
 import { BeatCityApi, BeatCityBenchmark, BeatCityBenchmarks } from '../api/BeatCityApi';
+import { BeatRequestGate } from '../api/BeatRequestGate';
 
 const TAG: string = 'BeatCityService';
 const DOMAIN: number = 0x0001;
@@ -119,6 +120,9 @@ export class BeatCityService {
   /** 单飞刷新的实际执行体（全程 try/catch，恒不拒绝） */
   private static async doRefreshIfStale(): Promise<void> {
     try {
+      if (BeatRequestGate.isBackgroundPaused()) {
+        return;
+      }
       const store: BeatStore = BeatStore.getInstance();
       if (!store.isLogged()) {
         return;
