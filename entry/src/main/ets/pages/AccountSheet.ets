@@ -133,6 +133,9 @@ export struct AccountSheet {
   onStateChanged: () => void = () => {};
   onClose: () => void = () => {};
 
+  /** 底部导航条安全区高度（vp）：半模态内容底部避让，避免误触导航条 */
+  @StorageLink('beatSafeBottom') safeBottom: number = 0;
+
   @State logged: boolean = false;
   @State busy: boolean = false;
   @State accNickname: string = '';
@@ -850,7 +853,7 @@ export struct AccountSheet {
         }
       }
       .width('100%')
-      .padding({ left: 24, right: 24, top: 16, bottom: 28 })
+      .padding({ left: 24, right: 24, top: 16, bottom: this.safeBottom + 28 })
       .alignItems(HorizontalAlign.Center)
       // 折叠屏展开态：账号内容列限宽居中，避免文本行宽过长
       .constraintSize({ maxWidth: BeatBreakpoint.sheetMax() })

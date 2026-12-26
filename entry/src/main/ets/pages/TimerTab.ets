@@ -32,6 +32,8 @@ export struct TimerTab {
   @StorageLink('beatDark') darkTheme: boolean = false;
   /** 窗口宽度断点：折叠屏展开态（md/lg）切换双栏布局 */
   @StorageLink('beatBp') beatBp: number = 0;
+  /** 底部导航条安全区高度（vp）：底部内容/弹层需向上避让，避免被导航条遮挡 */
+  @StorageLink('beatSafeBottom') safeBottom: number = 0;
 
   @State running: boolean = false;
   @State paused: boolean = false;
@@ -1060,7 +1062,7 @@ export struct TimerTab {
           .textAlign(TextAlign.Center)
       }
       .alignItems(HorizontalAlign.Start)
-      .padding({ left: 20, right: 20, top: 4, bottom: 24 })
+      .padding({ left: 20, right: 20, top: 4, bottom: this.safeBottom + 24 })
       .width('100%')
     }
     .width('100%')
@@ -1348,7 +1350,7 @@ export struct TimerTab {
           }
         }
       }
-      .padding({ left: 16, right: 16, top: 8, bottom: 88 })
+      .padding({ left: 16, right: 16, top: 8, bottom: this.safeBottom + 88 })
       .width('100%')
     }
     .width('100%')

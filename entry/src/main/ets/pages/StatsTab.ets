@@ -56,6 +56,8 @@ export struct StatsTab {
   @StorageLink('beatDark') darkTheme: boolean = false;
   /** 窗口宽度断点：折叠屏展开态（md/lg）两栏布局 */
   @StorageLink('beatBp') beatBp: number = 0;
+  /** 底部导航条安全区高度（vp）：底部内容/弹层需向上避让，避免被导航条遮挡 */
+  @StorageLink('beatSafeBottom') safeBottom: number = 0;
 
   @State tagOptions: string[] = [];
   @State tagIdx: number = 0;
@@ -782,7 +784,7 @@ export struct StatsTab {
       }
     }
     .width('100%')
-    .padding({ left: 20, right: 20, top: 12, bottom: 36 })
+      .padding({ left: 20, right: 20, top: 12, bottom: this.safeBottom + 36 })
   }
 
   @Builder
@@ -965,7 +967,7 @@ export struct StatsTab {
           })
       }
       .width('100%')
-      .padding({ left: 20, right: 20, top: 12, bottom: 36 })
+    .padding({ left: 20, right: 20, top: 12, bottom: this.safeBottom + 36 })
   }
 
   /** 半模态内容：按 sheetMode 切换存钱目标 / 薪资台账（单节点单 bindSheet，避免多绑定冲突） */
@@ -1396,7 +1398,7 @@ export struct StatsTab {
           this.goalsCard()
         }
       }
-      .padding({ left: 16, right: 16, top: 8, bottom: 88 })
+      .padding({ left: 16, right: 16, top: 8, bottom: this.safeBottom + 88 })
       .width('100%')
     }
     .width('100%')

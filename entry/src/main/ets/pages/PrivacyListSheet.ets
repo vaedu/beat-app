@@ -44,6 +44,9 @@ export struct PrivacyListSheet {
   /** 'collect'：个人信息收集清单；'share'：第三方信息共享清单 */
   mode: string = 'collect';
 
+  /** 底部导航条安全区高度（vp）：半模态内容底部避让 */
+  @StorageLink('beatSafeBottom') safeBottom: number = 0;
+
   @State title: string = '个人信息收集清单';
   @State desc: string = '';
   @State cards: PrivacyCardEntry[] = [];
@@ -222,7 +225,7 @@ export struct PrivacyListSheet {
           .width('100%')
       }
       .width('100%')
-      .padding({ left: 20, right: 20, top: 8 })
+      .padding({ left: 20, right: 20, top: 8, bottom: this.safeBottom + 12 })
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%')

@@ -30,6 +30,8 @@ export struct ToolsTab {
   @StorageLink('beatDark') darkTheme: boolean = false;
   /** 窗口宽度断点：折叠屏展开态（md/lg）增加网格列数 */
   @StorageLink('beatBp') beatBp: number = 0;
+  /** 底部导航条安全区高度（vp）：底部内容/弹层需向上避让，避免被导航条遮挡 */
+  @StorageLink('beatSafeBottom') safeBottom: number = 0;
 
   @State query: string = '';
   @State showTool: boolean = false;
@@ -497,7 +499,7 @@ export struct ToolsTab {
             })
         }
         .alignItems(HorizontalAlign.Start)
-        .padding({ left: 20, right: 20, top: 8, bottom: 28 })
+        .padding({ left: 20, right: 20, top: 8, bottom: this.safeBottom + 28 })
         .width('100%')
       }
       .scrollBar(BarState.Off)
@@ -585,7 +587,7 @@ export struct ToolsTab {
               this.toolCard(t)
             }, (t: BeatToolItem) => t.id)
           }
-          .padding({ left: 2, right: 2, top: 2, bottom: 16 })
+          .padding({ left: 2, right: 2, top: 2, bottom: this.safeBottom + 88 })
           .onAreaChange((oldArea: Area, newArea: Area) => {
             this.gridW = Number(newArea.width) - 4; // 减去左右 padding 2+2
           })
@@ -598,6 +600,6 @@ export struct ToolsTab {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16, top: 8, bottom: 88 })
+    .padding({ left: 16, right: 16, top: 8 })
   }
 }

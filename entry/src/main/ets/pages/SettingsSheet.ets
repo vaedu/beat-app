@@ -68,6 +68,8 @@ export struct SettingsSheet {
   @StorageLink('beatDark') darkTheme: boolean = false;
   /** 窗口宽度断点：折叠屏展开态（md/lg）内容限宽居中 */
   @StorageLink('beatBp') beatBp: number = 0;
+  /** 底部导航条安全区高度（vp）：滚动内容底部需避让导航条与悬浮页签栏 */
+  @StorageLink('beatSafeBottom') safeBottom: number = 0;
 
   private store: BeatStore = BeatStore.getInstance();
   /** 设置页滚动控制器：深色翻转经 if/else 重建页面后恢复滚动位置，避免跳回顶端 */
@@ -958,7 +960,7 @@ export struct SettingsSheet {
         .borderRadius(20)
         .alignItems(HorizontalAlign.Start)
       }
-      .padding({ left: 16, right: 16, top: 12, bottom: this.bottomPad })
+      .padding({ left: 16, right: 16, top: 12, bottom: this.safeBottom + this.bottomPad })
       .width('100%')
       .constraintSize({ maxWidth: BeatBreakpoint.sheetMax() })
       }

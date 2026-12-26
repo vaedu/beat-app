@@ -20,6 +20,9 @@ class BeatToolRow {
 export struct ToolsManageSheet {
   onToast: (msg: string) => void = (msg: string) => {};
 
+  /** 底部导航条安全区高度（vp）：半模态内容底部避让 */
+  @StorageLink('beatSafeBottom') safeBottom: number = 0;
+
   @State rows: BeatToolRow[] = [];
 
   private store: BeatStore = BeatStore.getInstance();
@@ -160,7 +163,7 @@ export struct ToolsManageSheet {
           })
       }
       .width('100%')
-      .padding({ left: 20, right: 20, top: 8 })
+      .padding({ left: 20, right: 20, top: 8, bottom: this.safeBottom + 12 })
       .alignItems(HorizontalAlign.Start)
     }
     .width('100%')

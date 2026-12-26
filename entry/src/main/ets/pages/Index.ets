@@ -438,7 +438,7 @@ struct Index {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 20, right: 20, top: 16, bottom: 24 })
+    .padding({ left: 20, right: 20, top: 16, bottom: this.safeBottom + 24 })
     .constraintSize({ maxWidth: BeatBreakpoint.sheetMax() })
     }
     .width('100%')

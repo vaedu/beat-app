@@ -46,6 +46,9 @@ struct DbgChip {
 export struct CloudDataDebugSheet {
   onToast: (msg: string) => void = (msg: string) => {};
 
+  /** 底部导航条安全区高度（vp）：半模态内容底部避让 */
+  @StorageLink('beatSafeBottom') safeBottom: number = 0;
+
   @State busy: boolean = false;
   @State resultText: string = '尚无查询结果。点击下方按钮执行查询。';
   /** 通用分页参数 */
@@ -800,7 +803,7 @@ export struct CloudDataDebugSheet {
         this.resultCard()
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 14, bottom: 30 })
+      .padding({ left: 16, right: 16, top: 14, bottom: this.safeBottom + 30 })
     }
     .width('100%')
     .height('100%')

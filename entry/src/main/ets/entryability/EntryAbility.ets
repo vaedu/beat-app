@@ -175,7 +175,10 @@ export default class EntryAbility extends UIAbility {
       const nav: window.AvoidArea =
         win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
       AppStorage.setOrCreate('beatSafeTop', sys.topRect.height / scale);
-      AppStorage.setOrCreate('beatSafeBottom', nav.bottomRect.height / scale);
+      // 底部避让高度取系统导航区与手势指示条的最大值：
+      // 手势导航取指示条高度，三键/虚拟导航条取系统导航区高度，保证各设备均 ≥28vp 抬高
+      const bottomPx: number = Math.max(sys.bottomRect.height, nav.bottomRect.height);
+      AppStorage.setOrCreate('beatSafeBottom', bottomPx / scale);
     } catch (err) {
       hilog.error(DOMAIN, 'testTag', 'Failed to get avoid area. Cause: %{public}s', JSON.stringify(err));
     }
