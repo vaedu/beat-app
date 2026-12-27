@@ -42,7 +42,12 @@ export class BeatApiConfig {
   static async init(ctx: common.Context): Promise<void> {
     let profileDebug: boolean = false;
     try {
-      profileDebug = BuildProfile.DEBUG === true && BuildProfile.BUILD_MODE_NAME === 'debug';
+      // 使用显式宽化变量，避免 release 构建中 BuildProfile 字面量类型导致恒等比较报错
+      let profileDebugFlag: boolean = false;
+      profileDebugFlag = BuildProfile.DEBUG;
+      let buildModeName: string = '';
+      buildModeName = BuildProfile.BUILD_MODE_NAME;
+      profileDebug = profileDebugFlag && buildModeName === 'debug';
     } catch (e) {
       profileDebug = false;
     }
