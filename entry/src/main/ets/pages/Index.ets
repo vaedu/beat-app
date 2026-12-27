@@ -58,6 +58,7 @@ struct Index {
   @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
   @StorageLink('beatSafeTop') safeTop: number = 0;
   @StorageLink('beatSafeBottom') safeBottom: number = 0;
+  @StorageLink('beatSafeBottomPx') @Watch('onSafeBottomPxChange') safeBottomPx: number = 0;
   /** 提醒通知点击拉起（TMR-024/025）：点击后立即校验会话状态 */
   @StorageLink('beatReminderClick') @Watch('onReminderClick') reminderClick: number = 0;
   /** 深色生效值：翻转时通过 if/else 分支重建主题化区域，重新读取 BeatTheme 调色板 */
@@ -74,9 +75,26 @@ struct Index {
     return BeatBreakpoint.contentMaxOf(this.beatBp);
   }
 
+  /** 悬浮页签栏距底部避让高度：直板手机紧贴规范下限（30vp，≥28vp），大屏/折叠屏稍作抬高 */
+  private barBottomMargin(): number {
+    return this.safeBottom + (this.beatBp === 0 ? 30 : 36);
+  }
+
   aboutToAppear(): void {
+    this.syncSafeBottom();
     this.setupDarkListener();
     this.init();
+  }
+
+  onSafeBottomPxChange(): void {
+    this.syncSafeBottom();
+  }
+
+  /** 用当前窗口的 UIContext.px2vp 换算底部避让 px，避免折叠屏内外屏密度差异导致换算偏小 */
+  private syncSafeBottom(): void {
+    if (this.safeBottomPx > 0) {
+      AppStorage.setOrCreate('beatSafeBottom', this.getUIContext().px2vp(this.safeBottomPx));
+    }
   }
 
   /** 监听系统深浅色变化，全量刷新界面与系统栏（应用内强制开优先于系统）。
@@ -616,7 +634,7 @@ struct Index {
           .barBackgroundColor(Color.Transparent)
           // 沉浸光感：悬浮胶囊页签栏 + 系统沉浸式材质（自适应深浅色与算力）
           .barFloatingStyle({
-            barBottomMargin: this.safeBottom + 28,
+            barBottomMargin: this.barBottomMargin(),
             barWidth: { mediumBarWidth: 560, largeBarWidth: 600 },
             systemMaterial: new uiMaterial.ImmersiveMaterial({
               style: uiMaterial.ImmersiveStyle.REGULAR,

@@ -117,11 +117,23 @@ export default class EntryAbility extends UIAbility {
     });
   }
 
+  /** 当前默认屏幕的像素密度（px/vp），作为兜底值；页面侧用 UIContext.px2vp 精确换算 */
+  private currentDensity(): number {
+    try {
+      const disp: display.Display = display.getDefaultDisplaySync();
+      if (disp.densityPixels > 0) {
+        return disp.densityPixels;
+      }
+    } catch (err) {
+      hilog.error(DOMAIN, 'testTag', 'Failed to get default display. Cause: %{public}s', JSON.stringify(err));
+    }
+    return 3;
+  }
+
   /** 计算窗口宽度（vp）并发布宽度与断点，同时兜底刷新安全区 */
   private publishWindowMetrics(win: window.Window): void {
     try {
-      const disp: display.Display = display.getDefaultDisplaySync();
-      const scale: number = disp.densityPixels > 0 ? disp.densityPixels : 3;
+      const scale: number = this.currentDensity();
       const props: window.WindowProperties = win.getWindowProperties();
       const widthVp: number = Math.round(props.windowRect.width / scale);
       AppStorage.setOrCreate('beatWinW', widthVp);
@@ -169,8 +181,7 @@ export default class EntryAbility extends UIAbility {
   /** 读取状态栏 / 手势条安全区高度（vp），发布到 AppStorage 供页面沉浸式适配 */
   private updateSafeInsets(win: window.Window): void {
     try {
-      const disp: display.Display = display.getDefaultDisplaySync();
-      const scale: number = disp.densityPixels > 0 ? disp.densityPixels : 3;
+      const scale: number = this.currentDensity();
       const sys: window.AvoidArea = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
       const nav: window.AvoidArea =
         win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
@@ -178,6 +189,8 @@ export default class EntryAbility extends UIAbility {
       // 底部避让高度取系统导航区与手势指示条的最大值：
       // 手势导航取指示条高度，三键/虚拟导航条取系统导航区高度，保证各设备均 ≥28vp 抬高
       const bottomPx: number = Math.max(sys.bottomRect.height, nav.bottomRect.height);
+      // 同时发布原始 px，由页面用 UIContext.px2vp 按当前窗口密度换算（折叠屏内外屏密度不同）
+      AppStorage.setOrCreate('beatSafeBottomPx', bottomPx);
       AppStorage.setOrCreate('beatSafeBottom', bottomPx / scale);
     } catch (err) {
       hilog.error(DOMAIN, 'testTag', 'Failed to get avoid area. Cause: %{public}s', JSON.stringify(err));
