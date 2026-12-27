@@ -56,7 +56,7 @@ const BEAT_DB_DDL: string[] = [
   "sync_id TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL DEFAULT 0)",
   'CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS sync_queue (' +
-  'change_id TEXT PRIMARY KEY, entity_id TEXT NOT NULL, entity_type TEXT NOT NULL,' +
+  'change_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL DEFAULT \'\', entity_id TEXT NOT NULL, entity_type TEXT NOT NULL,' +
   "op TEXT NOT NULL, base_version INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL," +
   'client_updated_at INTEGER NOT NULL, status TEXT NOT NULL,' +
   "request_id TEXT NOT NULL DEFAULT '', retry_count INTEGER NOT NULL DEFAULT 0," +
@@ -64,7 +64,8 @@ const BEAT_DB_DDL: string[] = [
   'error_code INTEGER NOT NULL DEFAULT 0, error_message TEXT NOT NULL DEFAULT \'\',' +
   'created_at INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS sync_entity (' +
-  'entity_id TEXT PRIMARY KEY, version INTEGER NOT NULL, synced_at INTEGER NOT NULL)',
+  'entity_id TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT \'\', version INTEGER NOT NULL,' +
+  'synced_at INTEGER NOT NULL, PRIMARY KEY(owner_id, entity_id))',
   'CREATE INDEX IF NOT EXISTS idx_record_ymd ON work_record(ymd)',
   'CREATE INDEX IF NOT EXISTS idx_sync_queue_status ON sync_queue(status, next_retry_at)'
 ];
@@ -115,6 +116,8 @@ export class BeatStore {
   activeTimer: BeatTimerState | null = null;
   /** 本地账号（null = 游客） */
   account: BeatAccount | null = null;
+  /** 本机当前业务数据归属账号 ID（'' = 游客/未绑定；非空且与当前账号不一致时暂停同步） */
+  private dataOwnerId: string = '';
   /** 隐私政策已同意（PRV-001） */
   privacyAgreed: boolean = false;
   /** 游客数据丢失提示：设置页一次（GST-006） */
@@ -174,10 +177,214 @@ export class BeatStore {
         // 列已存在，跳过
       }
     }
+    await this.migrateSyncSchema();
     await this.loadSettings();
     await this.loadAllData();
     await this.loadFlags();
     await this.loadAccountAndFlags();
+    await this.refreshSyncFailMap();
+  }
+
+  /** 旧库升级：sync_queue 增加 owner_id；sync_entity 重建为 (owner_id, entity_id) 复合主键 */
+  private async migrateSyncSchema(): Promise<void> {
+    let rs: relationalStore.ResultSet = await this.db().querySql("PRAGMA table_info('sync_queue')");
+    let queueHasOwner: boolean = false;
+    while (rs.goToNextRow()) {
+      if (rs.getString(rs.getColumnIndex('name')) === 'owner_id') {
+        queueHasOwner = true;
+      }
+    }
+    rs.close();
+    if (!queueHasOwner) {
+      try {
+        await this.db().executeSql("ALTER TABLE sync_queue ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''");
+      } catch (e) {
+        // 列已存在，跳过
+      }
+    }
+    try {
+      await this.db().executeSql(
+        'CREATE INDEX IF NOT EXISTS idx_sync_queue_owner ON sync_queue(owner_id, status, next_retry_at)');
+    } catch (e) {
+      // 索引已存在，跳过
+    }
+    let entHasOwner: boolean = false;
+    rs = await this.db().querySql("PRAGMA table_info('sync_entity')");
+    while (rs.goToNextRow()) {
+      if (rs.getString(rs.getColumnIndex('name')) === 'owner_id') {
+        entHasOwner = true;
+      }
+    }
+    rs.close();
+    if (!entHasOwner) {
+      await this.db().executeSql('ALTER TABLE sync_entity RENAME TO sync_entity_old');
+      await this.db().executeSql('CREATE TABLE sync_entity (entity_id TEXT NOT NULL,' +
+        " owner_id TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL, synced_at INTEGER NOT NULL," +
+        ' PRIMARY KEY(owner_id, entity_id))');
+      await this.db().executeSql("INSERT OR IGNORE INTO sync_entity (entity_id, owner_id, version, synced_at)" +
+        " SELECT entity_id, '', version, synced_at FROM sync_entity_old");
+      await this.db().executeSql('DROP TABLE sync_entity_old');
+    }
+  }
+
+  /** 当前账号 ID（游客返回空字符串） */
+  getCurrentAccountId(): string {
+    return this.account !== null ? this.account.userId : '';
+  }
+
+  /** 本机业务数据归属账号 ID（监控/调试与归属冲突判断用） */
+  getLocalDataOwnerId(): string {
+    return this.dataOwnerId;
+  }
+
+  /** 本地数据归属账号与当前登录账号不一致（非游客归属且账号不同） */
+  hasOwnerMismatch(): boolean {
+    const accId: string = this.getCurrentAccountId();
+    return accId.length > 0 && this.dataOwnerId.length > 0 && accId !== this.dataOwnerId;
+  }
+
+  getSyncQueueOwnerId(): string {
+    return this.queueOwnerId();
+  }
+
+  /** 当前同步队列读取/写入使用的 owner（登录账号优先，游客回退本地数据归属） */
+  private queueOwnerId(): string {
+    const accId: string = this.getCurrentAccountId();
+    return accId.length > 0 ? accId : this.dataOwnerId;
+  }
+
+  private syncKeyForOwner(ownerId: string, base: string): string {
+    return base + '@' + (ownerId.length > 0 ? ownerId : 'guest');
+  }
+
+  private syncKey(base: string): string {
+    return this.syncKeyForOwner(this.queueOwnerId(), base);
+  }
+
+  private queuePred(): relationalStore.RdbPredicates {
+    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    pred.equalTo('owner_id', this.queueOwnerId());
+    return pred;
+  }
+
+  private entityPred(): relationalStore.RdbPredicates {
+    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_entity');
+    pred.equalTo('owner_id', this.queueOwnerId());
+    return pred;
+  }
+
+  private async insertQueueRow(row: relationalStore.ValuesBucket): Promise<void> {
+    row['owner_id'] = this.queueOwnerId();
+    await this.insertQueueRow(row);
+  }
+
+  private async insertSyncEntity(ent: relationalStore.ValuesBucket): Promise<void> {
+    ent['owner_id'] = this.queueOwnerId();
+    await this.insertSyncEntity(ent);
+  }
+
+  /** 同步写入是否允许：已登录（需明确账号 ID）且同意云同步且本地数据归属与当前账号一致 */
+  canSyncNow(): boolean {
+    return this.account !== null && this.account.userId.length > 0 &&
+      this.syncConsented && !this.hasOwnerMismatch();
+  }
+
+  /** 本机是否存在任意业务数据（记录/排班/目标/台账/通知；不含默认设置） */
+  private hasAnyLocalBusinessData(): boolean {
+    let n: number = 0;
+    this.records.forEach((list: BeatWorkRecord[]) => {
+      n += list.length;
+    });
+    return n > 0 || this.goals.length > 0 || this.payroll.length > 0 ||
+      this.schedule.size > 0 || this.notifications.length > 0;
+  }
+
+  /**
+   * 本机业务数据为空时的同步自愈：如果本地没有任何业务数据且队列里没有待删除墓碑，
+   * 清空旧队列/版本表并把 Pull 游标归零，保证后续同步从云端全量拉回数据。
+   * 返回是否执行了重置。
+   */
+  async repairEmptyLocalSyncStateIfNeeded(): Promise<boolean> {
+    if (!this.canSyncNow() || this.hasAnyLocalBusinessData()) {
+      return false;
+    }
+    const predDel: relationalStore.RdbPredicates = this.queuePred();
+    predDel.equalTo('op', 'DELETE');
+    const rsDel: relationalStore.ResultSet = await this.db().query(predDel);
+    const hasDeleteTombstone: boolean = rsDel.rowCount > 0;
+    rsDel.close();
+    if (hasDeleteTombstone) {
+      return false;
+    }
+    await this.db().delete(this.queuePred());
+    await this.db().delete(this.entityPred());
+    await this.kvSet(this.syncKey('sync_cursor'), '0');
+    await this.kvSet(this.syncKey('sync_backfill_done'), '1');
+    await this.kvSet(this.syncKey('sync_backfill_done_v2'), '1');
+    this.syncFails = new Map<string, BeatSyncFailInfo>();
+    hilog.info(DOMAIN, TAG,
+      '同步自愈：本机无业务数据，重置队列/版本/游标以全量拉取云端 accountId=%{public}s dataOwnerId=%{public}s reason=EMPTY_LOCAL_FULL_REPULL',
+      this.getCurrentAccountId(), this.getLocalDataOwnerId());
+    this.bumpVersion();
+    return true;
+  }
+
+  /** 是否存在未归属（owner_id=''）的旧版本同步队列/版本数据（可能存在历史账号数据，不能静默绑定新账号） */
+  async hasUnownedLegacySyncData(): Promise<boolean> {
+    const predQ: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    predQ.equalTo('owner_id', '');
+    const rsQ: relationalStore.ResultSet = await this.db().query(predQ);
+    const hasQ: boolean = rsQ.rowCount > 0;
+    rsQ.close();
+    if (hasQ) {
+      return true;
+    }
+    const predE: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_entity');
+    predE.equalTo('owner_id', '');
+    const rsE: relationalStore.ResultSet = await this.db().query(predE);
+    const hasE: boolean = rsE.rowCount > 0;
+    rsE.close();
+    return hasE;
+  }
+
+  /**
+   * 旧版本/游客数据首次归属：本地数据尚无归属账号时，把数据归属与遗留 owner='' 队列/同步键
+   * 迁移到当前账号；已有归属账号时不触碰，避免跨账号覆盖。
+   */
+  async adoptUnownedLegacyData(ownerId: string): Promise<void> {
+    if (ownerId.length === 0 || this.dataOwnerId.length > 0) {
+      return;
+    }
+    this.dataOwnerId = ownerId;
+    await this.kvSet('local_data_owner_id', ownerId);
+    const predQ: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    predQ.equalTo('owner_id', '');
+    const rowQ: relationalStore.ValuesBucket = { 'owner_id': ownerId };
+    await this.db().update(rowQ, predQ);
+    const predE: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_entity');
+    predE.equalTo('owner_id', '');
+    const rowE: relationalStore.ValuesBucket = { 'owner_id': ownerId };
+    await this.db().update(rowE, predE);
+    const oldKeys: string[] = ['sync_consented', 'sync_policy_version', 'sync_cursor',
+      'sync_backfill_done', 'sync_backfill_done_v2'];
+    for (let i = 0; i < oldKeys.length; i++) {
+      const oldVal: string | null = await this.kvGet(oldKeys[i]);
+      if (oldVal !== null) {
+        const newKey: string = this.syncKeyForOwner(ownerId, oldKeys[i]);
+        if (await this.kvGet(newKey) === null) {
+          await this.kvSet(newKey, oldVal);
+        }
+      }
+    }
+    this.syncConsented = await this.kvGet(this.syncKeyForOwner(ownerId, 'sync_consented')) === '1';
+    const pv: string | null = await this.kvGet(this.syncKeyForOwner(ownerId, 'sync_policy_version'));
+    this.syncPolicyVersion = pv === null ? '' : pv;
+  }
+
+  private async kvDelete(key: string): Promise<void> {
+    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('kv');
+    pred.equalTo('k', key);
+    await this.db().delete(pred);
   }
 
   bumpVersion(): void {
@@ -259,7 +466,7 @@ export class BeatStore {
 
   async saveSettings(): Promise<void> {
     // 云同步：设置写入与 SETTINGS UPSERT 入队同一本地事务（登录且已同意时；未登录只落本地）
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       await this.kvSet('settings', JSON.stringify(this.settings));
       if (syncOn) {
@@ -291,7 +498,7 @@ export class BeatStore {
   async setOnboarded(v: boolean): Promise<void> {
     this.onboarded = v;
     // 云同步：onboarded 属于 Settings 同步字段，写入与入队同一本地事务（登录且已同意时）
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       await this.kvSet('flag_onboarded', v ? '1' : '0');
       if (syncOn) {
@@ -467,7 +674,7 @@ export class BeatStore {
   async addRecord(ymd: string, rec: BeatWorkRecord, source: string = 'MANUAL',
     push: boolean = true): Promise<void> {
     // 云同步：记录写入与入队同一本地事务，不允许"本地数据已变化但没入队"
-    const syncOn: boolean = push && this.account !== null && this.syncConsented;
+    const syncOn: boolean = push && this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       await this.db().insert('work_record', this.recordToRow(rec, ymd));
       if (syncOn) {
@@ -492,7 +699,7 @@ export class BeatStore {
    * 载荷由调用方构造（ruleSnapshot 用会话开始时刻快照），不走默认载荷构建。
    */
   async addRecordWithPayload(ymd: string, rec: BeatWorkRecord, payloadJson: string): Promise<void> {
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       await this.db().insert('work_record', this.recordToRow(rec, ymd));
       if (syncOn) {
@@ -511,7 +718,7 @@ export class BeatStore {
           'next_retry_at': 0,
           'created_at': now
         };
-        await this.db().insert('sync_queue', row);
+        await this.insertQueueRow(row);
       }
     });
     let list: BeatWorkRecord[] | undefined = this.records.get(ymd);
@@ -547,7 +754,7 @@ export class BeatStore {
       'next_retry_at': 0,
       'created_at': now
     };
-    await this.db().insert('sync_queue', row);
+    await this.insertQueueRow(row);
   }
 
   // ==================== Extended entity sync (GOAL/SCHEDULE/PAYROLL/NOTIFICATION) ====================
@@ -562,7 +769,7 @@ export class BeatStore {
   private async syncEnqueueEntityUpsert(entityType: string, entityId: string, payloadJson: string,
     clientUpdatedAt: number): Promise<void> {
     const now: number = Date.now();
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('entity_type', entityType).equalTo('entity_id', entityId)
       .equalTo('request_id', '').in('status', ['pending', 'rejected', 'failed'])
       .orderByAsc('created_at');
@@ -601,12 +808,12 @@ export class BeatStore {
           'error_message': ''
         };
       }
-      const pred2: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+      const pred2: relationalStore.RdbPredicates = this.queuePred();
       pred2.equalTo('change_id', primary.changeId);
       await this.db().update(row, pred2);
       for (let i = 0; i < items.length; i++) {
         if (items[i].changeId !== primary.changeId) {
-          const pred3: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+          const pred3: relationalStore.RdbPredicates = this.queuePred();
           pred3.equalTo('change_id', items[i].changeId);
           await this.db().delete(pred3);
         }
@@ -627,7 +834,7 @@ export class BeatStore {
       'next_retry_at': 0,
       'created_at': now
     };
-    await this.db().insert('sync_queue', row);
+    await this.insertQueueRow(row);
   }
 
   /**
@@ -641,12 +848,12 @@ export class BeatStore {
     const now: number = Date.now();
     const version: number = await this.syncEntityVersion(entityId);
     if (version === 0) {
-      const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+      const pred: relationalStore.RdbPredicates = this.queuePred();
       pred.equalTo('entity_type', entityType).equalTo('entity_id', entityId);
       await this.db().delete(pred);
       return;
     }
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('entity_type', entityType).equalTo('entity_id', entityId)
       .equalTo('request_id', '').in('status', ['pending', 'rejected', 'failed'])
       .orderByAsc('created_at');
@@ -655,7 +862,7 @@ export class BeatStore {
     rs.close();
     if (items.length > 0) {
       const primary: BeatSyncQueueItem = items[0];
-      const pred2: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+      const pred2: relationalStore.RdbPredicates = this.queuePred();
       pred2.equalTo('change_id', primary.changeId);
       const row: relationalStore.ValuesBucket = {
         'op': 'DELETE',
@@ -671,7 +878,7 @@ export class BeatStore {
       await this.db().update(row, pred2);
       for (let i = 0; i < items.length; i++) {
         if (items[i].changeId !== primary.changeId) {
-          const pred3: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+          const pred3: relationalStore.RdbPredicates = this.queuePred();
           pred3.equalTo('change_id', items[i].changeId);
           await this.db().delete(pred3);
         }
@@ -692,27 +899,27 @@ export class BeatStore {
       'next_retry_at': 0,
       'created_at': now
     };
-    await this.db().insert('sync_queue', row);
+    await this.insertQueueRow(row);
   }
 
   // ==================== 初次上传（补录） ====================
 
-  /** 初次上传（补录）是否已在本开启周期内执行（kv 持久化；撤回同意/退出登录时重置，重新开启后重做） */
+  /** 初次上传（补录）是否已在本开启周期内执行（按账号 owner 隔离持久化） */
   async syncBackfillDone(): Promise<boolean> {
-    return await this.kvGet('sync_backfill_done') === '1';
+    return await this.kvGet(this.syncKey('sync_backfill_done')) === '1';
   }
 
   async markSyncBackfillDone(): Promise<void> {
-    await this.kvSet('sync_backfill_done', '1');
+    await this.kvSet(this.syncKey('sync_backfill_done'), '1');
   }
 
-  /** 扩展补录（v2，GOAL/SCHEDULE/PAYROLL/NOTIFICATION）是否已在本开启周期内执行（v1 已置位的旧用户仅补跑 v2） */
+  /** 扩展补录（v2）是否已在本开启周期内执行（按账号 owner 隔离持久化） */
   async syncBackfillDoneV2(): Promise<boolean> {
-    return await this.kvGet('sync_backfill_done_v2') === '1';
+    return await this.kvGet(this.syncKey('sync_backfill_done_v2')) === '1';
   }
 
   async markSyncBackfillDoneV2(): Promise<void> {
-    await this.kvSet('sync_backfill_done_v2', '1');
+    await this.kvSet(this.syncKey('sync_backfill_done_v2'), '1');
   }
 
   /**
@@ -727,7 +934,7 @@ export class BeatStore {
    * 返回本次入队条数（新入队 + 重新入队）。
    */
   async syncInitialUpload(): Promise<number> {
-    if (this.account === null || !this.syncConsented) {
+    if (!this.canSyncNow()) {
       return 0;
     }
     // 1) 队列内已有实体（entityType+entityId，任意状态）与 REJECTED 行
@@ -735,7 +942,7 @@ export class BeatStore {
     const rejectedByEntity: Map<string, BeatSyncQueueItem> = new Map<string, BeatSyncQueueItem>();
     let settingsQueued: boolean = false;
     let settingsRejected: BeatSyncQueueItem | null = null;
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     const rs: relationalStore.ResultSet = await this.db().query(pred);
     const all: BeatSyncQueueItem[] = this.rowsToQueueItems(rs);
     rs.close();
@@ -799,13 +1006,13 @@ export class BeatStore {
               'next_retry_at': 0,
               'created_at': ts
             };
-            await this.db().insert('sync_queue', rowI);
+            await this.insertQueueRow(rowI);
           } else {
             // 之前被拒（REJECTED）：修正后沿用原 changeId 原地重新入队重试
             const payload: BeatSyncWorkRecordPayload = BeatSyncMapper.buildWorkRecordPayload(
               this.settings, ymd, rec, this.payloadSourceOf(rejected.payload));
             const predQ: relationalStore.RdbPredicates =
-              new relationalStore.RdbPredicates('sync_queue');
+              this.queuePred();
             predQ.equalTo('change_id', rejected.changeId);
             const rowU: relationalStore.ValuesBucket = {
               'op': 'UPSERT',
@@ -830,7 +1037,7 @@ export class BeatStore {
       const ts: number = Date.now();
       await this.withTx(async (): Promise<void> => {
         const payloadJson: string = await this.buildSettingsPayloadJson();
-        const predQ: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+        const predQ: relationalStore.RdbPredicates = this.queuePred();
         predQ.equalTo('change_id', rejectedRow.changeId);
         const rowU: relationalStore.ValuesBucket = {
           'payload': payloadJson,
@@ -870,13 +1077,13 @@ export class BeatStore {
    * 返回本次入队条数。
    */
   async syncInitialUploadExtended(): Promise<number> {
-    if (this.account === null || !this.syncConsented) {
+    if (!this.canSyncNow()) {
       return 0;
     }
     const types: string[] = ['GOAL', 'SCHEDULE', 'PAYROLL', 'NOTIFICATION'];
     const queued: Set<string> = new Set<string>();
     const rejectedBy: Map<string, BeatSyncQueueItem> = new Map<string, BeatSyncQueueItem>();
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     const rs: relationalStore.ResultSet = await this.db().query(pred);
     const all: BeatSyncQueueItem[] = this.rowsToQueueItems(rs);
     rs.close();
@@ -1018,9 +1225,9 @@ export class BeatStore {
           'next_retry_at': 0,
           'created_at': ts
         };
-        await this.db().insert('sync_queue', row);
+        await this.insertQueueRow(row);
       } else {
-        const predQ: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+        const predQ: relationalStore.RdbPredicates = this.queuePred();
         predQ.equalTo('change_id', rejected.changeId);
         const rowU: relationalStore.ValuesBucket = {
           'op': 'UPSERT',
@@ -1087,7 +1294,7 @@ export class BeatStore {
 
   /** 全量队列（调试日志用，按入队顺序） */
   async syncAllQueueItems(): Promise<BeatSyncQueueItem[]> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.orderByAsc('created_at');
     const rs: relationalStore.ResultSet = await this.db().query(pred);
     const items: BeatSyncQueueItem[] = this.rowsToQueueItems(rs);
@@ -1102,7 +1309,7 @@ export class BeatStore {
    * 按入队顺序（created_at）返回；同记录多条变更不跨批乱序。
    */
   async syncDueBatch(limit: number, now: number): Promise<BeatSyncQueueItem[]> {
-    let pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    let pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('status', 'pending').notEqualTo('request_id', '')
       .lessThanOrEqualTo('next_retry_at', now)
       .orderByAsc('created_at').limitAs(limit);
@@ -1112,7 +1319,7 @@ export class BeatStore {
     if (inflight.length > 0) {
       return inflight;
     }
-    pred = new relationalStore.RdbPredicates('sync_queue');
+    pred = this.queuePred();
     pred.equalTo('status', 'pending').equalTo('request_id', '')
       .lessThanOrEqualTo('next_retry_at', now)
       .orderByAsc('created_at').limitAs(limit);
@@ -1129,7 +1336,7 @@ export class BeatStore {
    * request_id 保留（沿用幂等键重试安全），retry_count 保留（沿用最大重试次数语义）。
    */
   async syncForceDuePending(): Promise<void> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('status', 'pending');
     const row: relationalStore.ValuesBucket = { 'next_retry_at': 0 };
     await this.db().update(row, pred);
@@ -1141,7 +1348,7 @@ export class BeatStore {
     items.forEach((it: BeatSyncQueueItem) => {
       ids.push(it.changeId);
     });
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.in('change_id', ids);
     const row: relationalStore.ValuesBucket = { 'request_id': requestId };
     await this.db().update(row, pred);
@@ -1149,7 +1356,7 @@ export class BeatStore {
 
   /** ACCEPTED / DUPLICATE：标记已同步，保存 newVersion（sync_entity 供后续版本/冲突处理使用） */
   async syncMarkSynced(changeId: string, entityId: string, newVersion: number): Promise<void> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('change_id', changeId);
     const row: relationalStore.ValuesBucket = {
       'status': 'synced',
@@ -1161,12 +1368,12 @@ export class BeatStore {
       'version': newVersion,
       'synced_at': Date.now()
     };
-    await this.db().insert('sync_entity', ent, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+    await this.insertSyncEntity(ent);
   }
 
   /** REJECTED：不标记已同步，记录 errorCode/errorMessage；本地数据保留，不自动丢弃（行脱离在途） */
   async syncMarkRejected(changeId: string, errorCode: number, errorMessage: string): Promise<void> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('change_id', changeId);
     const row: relationalStore.ValuesBucket = {
       'status': 'rejected',
@@ -1179,7 +1386,7 @@ export class BeatStore {
 
   /** CONFLICT（无法自动解决时）：记录版本与 resolution，保留行等待手动"重试失败项" */
   async syncMarkConflict(changeId: string, newVersion: number, resolution: string): Promise<void> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('change_id', changeId);
     const row: relationalStore.ValuesBucket = {
       'status': 'conflict',
@@ -1192,7 +1399,7 @@ export class BeatStore {
 
   /** 网络失败/超时/5xx：保留队列与 requestId，退避后重试（changeId 不变） */
   async syncMarkRetry(changeId: string, retryCount: number, nextRetryAt: number): Promise<void> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('change_id', changeId);
     const row: relationalStore.ValuesBucket = {
       'retry_count': retryCount,
@@ -1207,7 +1414,7 @@ export class BeatStore {
     items.forEach((it: BeatSyncQueueItem) => {
       ids.push(it.changeId);
     });
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.in('change_id', ids);
     const row: relationalStore.ValuesBucket = { 'request_id': '' };
     await this.db().update(row, pred);
@@ -1218,7 +1425,7 @@ export class BeatStore {
     const stats: BeatSyncQueueStats = new BeatSyncQueueStats();
     const statuses: string[] = ['pending', 'synced', 'rejected', 'conflict', 'failed'];
     for (let i = 0; i < statuses.length; i++) {
-      const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+      const pred: relationalStore.RdbPredicates = this.queuePred();
       pred.equalTo('status', statuses[i]);
       const rs: relationalStore.ResultSet = await this.db().query(pred);
       const n: number = rs.rowCount;
@@ -1244,7 +1451,7 @@ export class BeatStore {
    * 调用点：启动加载、Push 结果落地后、网络重试耗尽后、手动重试重新入队后。
    */
   async refreshSyncFailMap(): Promise<void> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.in('status', ['rejected', 'failed', 'conflict']).equalTo('entity_type', 'WORK_RECORD');
     const rs: relationalStore.ResultSet = await this.db().query(pred);
     const next: Map<string, BeatSyncFailInfo> = new Map<string, BeatSyncFailInfo>();
@@ -1332,7 +1539,7 @@ export class BeatStore {
       await this.syncMarkRejected(changeId, errorCode, errorMessage);
       return false;
     }
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('change_id', changeId);
     const row: relationalStore.ValuesBucket = {
       'change_id': util.generateRandomUUID(),
@@ -1355,7 +1562,7 @@ export class BeatStore {
    * 全部沿用原 changeId 原地重新入队，request_id 清空（下批分配新 requestId / 新 Idempotency-Key）。
    */
   async syncRetryFailedManual(): Promise<BeatSyncRetryOutcome> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.in('status', ['rejected', 'failed', 'conflict']);
     const rs: relationalStore.ResultSet = await this.db().query(pred);
     const items: BeatSyncQueueItem[] = this.rowsToQueueItems(rs);
@@ -1386,7 +1593,7 @@ export class BeatStore {
               '手动重试：本地实体已删但曾同步（v%{public}d），chg=%{public}s 转 DELETE 补发删除',
               version, it.changeId);
           } else {
-            const predDrop: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+            const predDrop: relationalStore.RdbPredicates = this.queuePred();
             predDrop.equalTo('change_id', it.changeId);
             await this.db().delete(predDrop);
             hilog.warn(DOMAIN, TAG,
@@ -1420,7 +1627,7 @@ export class BeatStore {
               '手动重试：本地记录已删但曾同步（v%{public}d），chg=%{public}s 转 DELETE 补发删除',
               version, it.changeId);
           } else {
-            const predDrop: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+            const predDrop: relationalStore.RdbPredicates = this.queuePred();
             predDrop.equalTo('change_id', it.changeId);
             await this.db().delete(predDrop);
             hilog.warn(DOMAIN, TAG,
@@ -1435,7 +1642,7 @@ export class BeatStore {
           payloadJson = JSON.stringify(payload);
         }
       }
-      const pred2: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+      const pred2: relationalStore.RdbPredicates = this.queuePred();
       pred2.equalTo('change_id', it.changeId);
       const row: relationalStore.ValuesBucket = {
         'op': op,
@@ -1464,7 +1671,7 @@ export class BeatStore {
 
   /** 网络重试耗尽：标记 failed（停止自动重试，保留数据，可手动"重试失败项"） */
   async syncMarkFailed(changeId: string, errorCode: number, errorMessage: string): Promise<void> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('change_id', changeId);
     const row: relationalStore.ValuesBucket = {
       'status': 'failed',
@@ -1477,14 +1684,14 @@ export class BeatStore {
 
   /** DELETE 成功：出队（墓碑终结，本地记录已删除），并清除该记录的本地版本信息 */
   async syncMarkDeleted(changeId: string, entityId: string, newVersion: number): Promise<void> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('change_id', changeId);
     const row: relationalStore.ValuesBucket = {
       'status': 'synced',
       'new_version': newVersion
     };
     await this.db().update(row, pred);
-    const predE: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_entity');
+    const predE: relationalStore.RdbPredicates = this.entityPred();
     predE.equalTo('entity_id', entityId);
     await this.db().delete(predE);
   }
@@ -1533,7 +1740,7 @@ export class BeatStore {
       'version': sr.version,
       'synced_at': Date.now()
     };
-    await this.db().insert('sync_entity', ent, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+    await this.insertSyncEntity(ent);
     this.bumpVersion();
   }
 
@@ -1566,7 +1773,7 @@ export class BeatStore {
     if (r.resolution === 'CONFLICT_COPY_CREATED' && r.conflictCopy !== null) {
       await this.applyServerRecord(r.conflictCopy);
     }
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('change_id', it.changeId);
     const row: relationalStore.ValuesBucket = {
       'status': 'synced',
@@ -1579,7 +1786,7 @@ export class BeatStore {
 
   /** 查记录的服务端版本（sync_entity 表，即记录的 serverVersion），从未同步过返回 0 */
   async syncEntityVersion(entityId: string): Promise<number> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_entity');
+    const pred: relationalStore.RdbPredicates = this.entityPred();
     pred.equalTo('entity_id', entityId);
     const rs: relationalStore.ResultSet = await this.db().query(pred);
     let v: number = 0;
@@ -1592,19 +1799,19 @@ export class BeatStore {
 
   // ==================== Pull（API-SYNC-02，文档 3.5） ====================
 
-  /** 本地 Pull 游标（首次为 "0"，从头全量拉取；仅在本页变更写入成功后由 syncSaveCursor 推进） */
+  /** 本地 Pull 游标（按账号 owner 隔离，首次为 "0" 从头拉取） */
   async syncGetCursor(): Promise<string> {
-    const v: string | null = await this.kvGet('sync_cursor');
+    const v: string | null = await this.kvGet(this.syncKey('sync_cursor'));
     return v === null || v.length === 0 ? '0' : v;
   }
 
   async syncSaveCursor(cursor: string): Promise<void> {
-    await this.kvSet('sync_cursor', cursor);
+    await this.kvSet(this.syncKey('sync_cursor'), cursor);
   }
 
   /** 重置游标为 "0"（fullSyncRequired / 40002 游标无效时全量重拉） */
   async syncClearCursor(): Promise<void> {
-    await this.kvSet('sync_cursor', '0');
+    await this.kvSet(this.syncKey('sync_cursor'), '0');
   }
 
   /**
@@ -1615,20 +1822,167 @@ export class BeatStore {
    *   重新入队（baseVersion=0、新 changeId）全量上传到已清空的云端。
    */
   async syncResetLocalState(): Promise<void> {
-    await this.db().delete(new relationalStore.RdbPredicates('sync_queue'));
-    await this.db().delete(new relationalStore.RdbPredicates('sync_entity'));
-    await this.kvSet('sync_cursor', '0');
+    await this.db().delete(this.queuePred());
+    await this.db().delete(this.entityPred());
+    await this.kvSet(this.syncKey('sync_cursor'), '0');
+  }
+
+  /**
+   * 清除指定归属账号的本机业务数据与同步状态（切换账号时用户明确选择"清除并使用新账号"后调用）：
+   * 删除本地业务表、该 owner 的队列/实体版本/游标/同意/补录键；不触碰其他账号的队列与元数据。
+   */
+  async clearLocalAccountDataForOwner(ownerId: string): Promise<void> {
+    await this.db().delete(new relationalStore.RdbPredicates('work_record'));
+    await this.db().delete(new relationalStore.RdbPredicates('schedule'));
+    await this.db().delete(new relationalStore.RdbPredicates('goal'));
+    await this.db().delete(new relationalStore.RdbPredicates('payroll'));
+    await this.db().delete(new relationalStore.RdbPredicates('notification'));
+    const predQ: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    predQ.equalTo('owner_id', ownerId);
+    await this.db().delete(predQ);
+    const predE: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_entity');
+    predE.equalTo('owner_id', ownerId);
+    await this.db().delete(predE);
+    await this.kvDelete(this.syncKeyForOwner(ownerId, 'sync_cursor'));
+    await this.kvDelete(this.syncKeyForOwner(ownerId, 'sync_consented'));
+    await this.kvDelete(this.syncKeyForOwner(ownerId, 'sync_policy_version'));
+    await this.kvDelete(this.syncKeyForOwner(ownerId, 'sync_backfill_done'));
+    await this.kvDelete(this.syncKeyForOwner(ownerId, 'sync_backfill_done_v2'));
+    this.records = new Map<string, BeatWorkRecord[]>();
+    this.schedule = new Map<string, string>();
+    this.goals = [];
+    this.payroll = [];
+    this.notifications = [];
+    this.syncFails = new Map<string, BeatSyncFailInfo>();
+    this.settings = new BeatSettings();
+    BeatStore.normalizeSettings(this.settings);
+    await this.kvSet('settings', JSON.stringify(this.settings));
+    await this.kvDelete('settings_sync_snapshot');
+    await this.kvDelete('settings_sync_fields');
+    await this.kvDelete('migration_state');
+    await this.kvDelete('timer_reg');
+    await this.kvDelete('timer_op_queue');
+    await this.kvDelete('timer_remote_end');
+    await this.kvDelete('timer_state');
+    this.bumpVersion();
+  }
+
+  /** 将本机业务数据归属绑定到指定账号（用户选择清除/迁移完成后调用） */
+  async bindLocalDataOwner(ownerId: string): Promise<void> {
+    this.dataOwnerId = ownerId;
+    await this.kvSet('local_data_owner_id', ownerId);
+  }
+
+  /**
+   * 清空本机数据并绑定新账号后重置该账号同步游标/队列/版本（保留云同步同意）：
+   * 游标归零确保下一次 Pull 全量拉取该账号云端数据，避免旧游标导致"云端有数据但拉不下来"。
+   */
+  async resetSyncStateForOwnerFreshPull(ownerId: string): Promise<void> {
+    const predQ: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    predQ.equalTo('owner_id', ownerId);
+    await this.db().delete(predQ);
+    const predE: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_entity');
+    predE.equalTo('owner_id', ownerId);
+    await this.db().delete(predE);
+    await this.kvSet(this.syncKeyForOwner(ownerId, 'sync_cursor'), '0');
+    await this.kvSet(this.syncKeyForOwner(ownerId, 'sync_backfill_done'), '1');
+    await this.kvSet(this.syncKeyForOwner(ownerId, 'sync_backfill_done_v2'), '1');
+    this.syncFails = new Map<string, BeatSyncFailInfo>();
+    this.bumpVersion();
+  }
+
+  /**
+   * 数据迁移完成后转移归属：本地数据保留并归属当前账号；清除原账号的同步队列/版本与元数据，
+   * 当前账号游标归零并标记补录完成，后续通过 Pull 拉取合并结果，避免把原队列直接 Push 到新账号。
+   */
+  async finishMigrationOwnershipTransfer(fromOwnerId: string, toAccountId: string): Promise<void> {
+    const predQ: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    predQ.equalTo('owner_id', fromOwnerId);
+    await this.db().delete(predQ);
+    const predE: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_entity');
+    predE.equalTo('owner_id', fromOwnerId);
+    await this.db().delete(predE);
+    await this.kvDelete(this.syncKeyForOwner(fromOwnerId, 'sync_cursor'));
+    await this.kvDelete(this.syncKeyForOwner(fromOwnerId, 'sync_backfill_done'));
+    await this.kvDelete(this.syncKeyForOwner(fromOwnerId, 'sync_backfill_done_v2'));
+    await this.kvDelete('timer_reg');
+    await this.kvDelete('timer_op_queue');
+    await this.kvDelete('timer_remote_end');
+    await this.kvDelete('timer_state');
+    await this.bindLocalDataOwner(toAccountId);
+    await this.kvSet(this.syncKeyForOwner(toAccountId, 'sync_cursor'), '0');
+    await this.kvSet(this.syncKeyForOwner(toAccountId, 'sync_backfill_done'), '1');
+    await this.kvSet(this.syncKeyForOwner(toAccountId, 'sync_backfill_done_v2'), '1');
+    this.syncFails = new Map<string, BeatSyncFailInfo>();
+    this.bumpVersion();
   }
 
   /** 本地对该实体是否存在未上传的修改（pending/rejected/failed/conflict 均视为未上传） */
   async syncHasUnsyncedChange(entityId: string): Promise<boolean> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('entity_id', entityId)
       .in('status', ['pending', 'rejected', 'failed', 'conflict']);
     const rs: relationalStore.ResultSet = await this.db().query(pred);
     const has: boolean = rs.goToNextRow();
     rs.close();
     return has;
+  }
+
+  /** 本地是否真实存在该云端实体（用于避免陈旧 sync_entity 版本号/队列阻断云端变更落地） */
+  private async syncLocalEntityExists(entityType: string, entityId: string): Promise<boolean> {
+    if (entityType === 'WORK_RECORD') {
+      return this.findYmdByRecordId(entityId).length > 0;
+    }
+    if (entityType === 'SETTINGS') {
+      return true;
+    }
+    if (entityType === 'GOAL') {
+      return this.findGoalBySyncId(entityId) !== null;
+    }
+    if (entityType === 'SCHEDULE') {
+      return this.schedule.has(entityId);
+    }
+    if (entityType === 'PAYROLL') {
+      return this.findPayrollBySyncId(entityId) !== null;
+    }
+    if (entityType === 'NOTIFICATION') {
+      if (this.findNotificationBySyncId(entityId) !== null) {
+        return true;
+      }
+      const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('notification');
+      pred.equalTo('sync_id', entityId);
+      const rs: relationalStore.ResultSet = await this.db().query(pred);
+      const exists: boolean = rs.goToNextRow();
+      rs.close();
+      return exists;
+    }
+    return false;
+  }
+
+  /** 本地该实体是否仍有待推送的 pending 变更（保护本地尚未上云的编辑） */
+  private async syncHasPendingChange(entityId: string): Promise<boolean> {
+    const pred: relationalStore.RdbPredicates = this.queuePred();
+    pred.equalTo('entity_id', entityId).equalTo('status', 'pending');
+    const rs: relationalStore.ResultSet = await this.db().query(pred);
+    const has: boolean = rs.goToNextRow();
+    rs.close();
+    return has;
+  }
+
+  /** 清理某实体的陈旧队列行（Pull 发现本地实体已不存在时，避免旧队列继续阻断云端变更落地） */
+  private async syncDropQueueForEntity(entityId: string): Promise<void> {
+    const pred: relationalStore.RdbPredicates = this.queuePred();
+    pred.equalTo('entity_id', entityId);
+    await this.db().delete(pred);
+    await this.refreshSyncFailMap();
+  }
+
+  /** 清理某实体的终态失败队列行（rejected/failed/conflict）：云端权威变更落地时避免失败行长期阻断 Pull */
+  private async syncDropTerminalQueueForEntity(entityId: string): Promise<void> {
+    const pred: relationalStore.RdbPredicates = this.queuePred();
+    pred.equalTo('entity_id', entityId).in('status', ['rejected', 'failed', 'conflict']);
+    await this.db().delete(pred);
+    await this.refreshSyncFailMap();
   }
 
   /**
@@ -1646,15 +2000,31 @@ export class BeatStore {
     for (let i: number = 0; i < changes.length; i++) {
       const ch: BeatSyncServerChange = changes[i];
       try {
-        if (await this.syncHasUnsyncedChange(ch.entityId)) {
-          out.skipped++;
+        const localExists: boolean = await this.syncLocalEntityExists(ch.entityType, ch.entityId);
+        if (localExists && await this.syncHasUnsyncedChange(ch.entityId)) {
+          if (await this.syncHasPendingChange(ch.entityId)) {
+            out.skipped++;
+            hilog.info(DOMAIN, TAG,
+              'pull 跳过（本地有待推送修改）：ent=%{public}s op=%{public}s v=%{public}d',
+              ch.entityId, ch.op, ch.version);
+            continue;
+          }
+          // 仅剩 rejected/failed/conflict 终态失败行：清理后让云端权威内容落地，避免永久阻断同步
+          await this.syncDropTerminalQueueForEntity(ch.entityId);
           hilog.info(DOMAIN, TAG,
-            'pull 跳过（本地有未上传修改）：ent=%{public}s op=%{public}s v=%{public}d',
+            'pull 清理终态失败队列后应用云端变更：ent=%{public}s op=%{public}s v=%{public}d',
             ch.entityId, ch.op, ch.version);
-          continue;
         }
-        if (ch.op === 'UPSERT' && await this.syncEntityVersion(ch.entityId) >= ch.version) {
-          // 已应用本条或更新版本（多为本设备自己的变更回流的幂等重放）
+        if (!localExists && await this.syncHasUnsyncedChange(ch.entityId)) {
+          // 本地实体已不存在：旧队列行已失效，清理后继续应用云端变更
+          await this.syncDropQueueForEntity(ch.entityId);
+          hilog.info(DOMAIN, TAG,
+            'pull 清理陈旧队列（本地实体不存在）：ent=%{public}s op=%{public}s',
+            ch.entityId, ch.op);
+        }
+        if (ch.op === 'UPSERT' && localExists &&
+          await this.syncEntityVersion(ch.entityId) >= ch.version) {
+          // 仅当本地实体仍存在且已应用同版本或更新版本时才跳过，避免陈旧版本号阻断全量拉取
           out.skipped++;
           continue;
         }
@@ -1662,7 +2032,7 @@ export class BeatStore {
           if (ch.op === 'DELETE') {
             await this.removeLocalRecordById(ch.entityId);
             const predE: relationalStore.RdbPredicates =
-              new relationalStore.RdbPredicates('sync_entity');
+              this.entityPred();
             predE.equalTo('entity_id', ch.entityId);
             await this.db().delete(predE);
             this.bumpVersion();
@@ -1678,7 +2048,7 @@ export class BeatStore {
               // 防御：UPSERT 载荷带墓碑按删除处理
               await this.removeLocalRecordById(ch.entityId);
               const predE: relationalStore.RdbPredicates =
-                new relationalStore.RdbPredicates('sync_entity');
+                this.entityPred();
               predE.equalTo('entity_id', ch.entityId);
               await this.db().delete(predE);
               this.bumpVersion();
@@ -1712,10 +2082,11 @@ export class BeatStore {
             ch.entityType, ch.entityId);
         }
       } catch (e) {
+        out.failed++;
+        const err: Error = e as Error;
         hilog.error(DOMAIN, TAG,
-          'pull 应用失败（整页中断，不推进游标）：type=%{public}s ent=%{public}s op=%{public}s err=%{public}s',
-          ch.entityType, ch.entityId, ch.op, JSON.stringify(e));
-        throw e as Error;
+          'pull 单条应用失败（跳过该条继续其余变更）：type=%{public}s ent=%{public}s op=%{public}s err=%{public}s',
+          ch.entityType, ch.entityId, ch.op, err.message !== undefined ? err.message : JSON.stringify(e));
       }
     }
     return out;
@@ -1759,7 +2130,7 @@ export class BeatStore {
       await this.clearUnsentChanges(it.entityId);
       await this.dropSyncEntity(it.entityId);
     }
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('change_id', it.changeId);
     const row: relationalStore.ValuesBucket = {
       'status': 'synced',
@@ -1826,26 +2197,30 @@ export class BeatStore {
 
   /** 服务端 Goal 权威落地（Pull / CONFLICT SERVER_KEPT）：按 syncId 匹配覆盖/新增本地，记 serverVersion */
   private async applyServerGoal(sg: BeatSyncServerGoal): Promise<void> {
-    const amount: number = sg.targetAmountCents / 100;
-    const dateText: string = sg.targetDate === null ? '' : sg.targetDate;
-    const rewardText: string = sg.rewardText === null ? '' : sg.rewardText;
-    const achievedAt: number = sg.achievedAt === null ? 0 : sg.achievedAt;
+    const amount: number = (sg.targetAmountCents !== null && sg.targetAmountCents !== undefined
+      ? sg.targetAmountCents : 0) / 100;
+    const dateText: string = sg.targetDate === null || sg.targetDate === undefined ? '' : sg.targetDate;
+    const rewardText: string = sg.rewardText === null || sg.rewardText === undefined ? '' : sg.rewardText;
+    const achievedAt: number = sg.achievedAt === null || sg.achievedAt === undefined ? 0 : sg.achievedAt;
+    const goalName: string = sg.name !== null && sg.name !== undefined ? sg.name : '';
+    const goalUpdatedAt: number = sg.updatedAt !== null && sg.updatedAt !== undefined
+      ? sg.updatedAt : Date.now();
     let g: BeatGoal | null = this.findGoalBySyncId(sg.id);
     if (g === null) {
-      g = new BeatGoal(this.nextNum(), sg.name, amount, dateText, rewardText, achievedAt > 0);
+      g = new BeatGoal(this.nextNum(), goalName, amount, dateText, rewardText, achievedAt > 0);
       g.achievedAt = achievedAt;
       g.syncId = sg.id;
-      g.updatedAt = sg.updatedAt;
+      g.updatedAt = goalUpdatedAt;
       this.goals.push(g);
       await this.db().insert('goal', this.goalToRow(g));
     } else {
-      g.name = sg.name;
+      g.name = goalName;
       g.amount = amount;
       g.date = dateText;
       g.reward = rewardText;
       g.achievedAt = achievedAt;
       g.notified = achievedAt > 0;
-      g.updatedAt = sg.updatedAt;
+      g.updatedAt = goalUpdatedAt;
       const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('goal');
       pred.equalTo('id', g.id);
       await this.db().update(this.goalToRow(g), pred);
@@ -1856,17 +2231,19 @@ export class BeatStore {
   /** 服务端 Schedule 权威落地：写 schedule 表与内存映射（id 即日期），记 serverVersion */
   private async applyServerSchedule(ss: BeatSyncServerSchedule): Promise<void> {
     const localShift: string = BeatSyncMapper.serverShiftToLocal(ss.shift);
+    const scheduleUpdatedAt: number = ss.updatedAt !== null && ss.updatedAt !== undefined
+      ? ss.updatedAt : Date.now();
     const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('schedule');
     pred.equalTo('ymd', ss.id);
     const rs: relationalStore.ResultSet = await this.db().query(pred);
     const exists: boolean = rs.goToNextRow();
     rs.close();
     if (exists) {
-      const row: relationalStore.ValuesBucket = { 'shift': localShift, 'updated_at': ss.updatedAt };
+      const row: relationalStore.ValuesBucket = { 'shift': localShift, 'updated_at': scheduleUpdatedAt };
       await this.db().update(row, pred);
     } else {
       const row: relationalStore.ValuesBucket = {
-        'ymd': ss.id, 'shift': localShift, 'updated_at': ss.updatedAt
+        'ymd': ss.id, 'shift': localShift, 'updated_at': scheduleUpdatedAt
       };
       await this.db().insert('schedule', row, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
     }
@@ -1876,10 +2253,12 @@ export class BeatStore {
 
   /** 服务端 Payroll 权威落地：按 syncId 匹配（缺则同月覆盖，服务端按 payMonth 去重），记 serverVersion */
   private async applyServerPayroll(sp: BeatSyncServerPayroll): Promise<void> {
-    const gross: number = sp.grossCents / 100;
-    const net: number = sp.netCents / 100;
-    const payDate: string = sp.payDate === null ? '' : sp.payDate;
-    const note: string = sp.note === null ? '' : sp.note;
+    const gross: number = (sp.grossCents !== null && sp.grossCents !== undefined
+      ? sp.grossCents : 0) / 100;
+    const net: number = (sp.netCents !== null && sp.netCents !== undefined
+      ? sp.netCents : 0) / 100;
+    const payDate: string = sp.payDate === null || sp.payDate === undefined ? '' : sp.payDate;
+    const note: string = sp.note === null || sp.note === undefined ? '' : sp.note;
     let p: BeatPayroll;
     const bySyncId: BeatPayroll | null = this.findPayrollBySyncId(sp.id);
     if (bySyncId !== null) {
@@ -1900,7 +2279,7 @@ export class BeatStore {
     p.paid = sp.received;
     p.note = note;
     p.syncId = sp.id;
-    p.updatedAt = sp.updatedAt;
+    p.updatedAt = sp.updatedAt !== null && sp.updatedAt !== undefined ? sp.updatedAt : Date.now();
     // 库表落地：行已存在按 id 更新，否则插入
     const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('payroll');
     pred.equalTo('id', p.id);
@@ -1917,9 +2296,16 @@ export class BeatStore {
 
   /** 服务端 Notification 权先落地：内存查不到再查 DB（内存 50 上限可能已淘汰），记 serverVersion */
   private async applyServerNotification(sn: BeatSyncServerNotification): Promise<void> {
-    const bodyText: string = sn.content === null ? '' : sn.content;
-    const goalIdText: string = sn.goalId === null ? '' : sn.goalId;
-    const time: number = sn.createdAt > 0 ? sn.createdAt : sn.updatedAt;
+    const bodyText: string = sn.content === null || sn.content === undefined ? '' : sn.content;
+    const goalIdText: string = sn.goalId === null || sn.goalId === undefined ? '' : sn.goalId;
+    const notifUpdatedAt: number = sn.updatedAt !== null && sn.updatedAt !== undefined
+      ? sn.updatedAt : Date.now();
+    const notifCreatedAt: number = sn.createdAt !== null && sn.createdAt !== undefined
+      ? sn.createdAt : 0;
+    const time: number = notifCreatedAt > 0 ? notifCreatedAt : notifUpdatedAt;
+    const titleText: string = sn.title !== null && sn.title !== undefined ? sn.title : '目标达成';
+    const typeText: string = sn.type !== null && sn.type !== undefined ? sn.type : 'GOAL_ACHIEVED';
+    const readFlag: boolean = sn.read === true;
     const local: BeatNotification | null = this.findNotificationBySyncId(sn.id);
     let dbId: number = -1;
     if (local === null) {
@@ -1932,11 +2318,11 @@ export class BeatStore {
       rs.close();
     }
     if (local === null && dbId < 0) {
-      const fresh: BeatNotification = new BeatNotification(this.nextNum(), time, sn.title, bodyText, sn.read);
-      fresh.type = sn.type;
+      const fresh: BeatNotification = new BeatNotification(this.nextNum(), time, titleText, bodyText, readFlag);
+      fresh.type = typeText;
       fresh.goalId = goalIdText;
       fresh.syncId = sn.id;
-      fresh.updatedAt = sn.updatedAt;
+      fresh.updatedAt = notifUpdatedAt;
       this.notifications.unshift(fresh);
       // 内存上限 50（DB 全留），按时间降序
       this.notifications.sort((a: BeatNotification, b: BeatNotification): number => b.time - a.time);
@@ -1947,20 +2333,20 @@ export class BeatStore {
     } else {
       const id: number = local !== null ? local.id : dbId;
       const row: relationalStore.ValuesBucket = {
-        'time': time, 'title': sn.title, 'body': bodyText, 'read': sn.read ? 1 : 0,
-        'type': sn.type, 'goal_id': goalIdText, 'sync_id': sn.id, 'updated_at': sn.updatedAt
+        'time': time, 'title': titleText, 'body': bodyText, 'read': readFlag ? 1 : 0,
+        'type': typeText, 'goal_id': goalIdText, 'sync_id': sn.id, 'updated_at': notifUpdatedAt
       };
       const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('notification');
       pred.equalTo('id', id);
       await this.db().update(row, pred);
       if (local !== null) {
         local.time = time;
-        local.title = sn.title;
+        local.title = titleText;
         local.body = bodyText;
-        local.read = sn.read;
-        local.type = sn.type;
+        local.read = readFlag;
+        local.type = typeText;
         local.goalId = goalIdText;
-        local.updatedAt = sn.updatedAt;
+        local.updatedAt = notifUpdatedAt;
       }
     }
     await this.syncRememberEntityVersion(sn.id, sn.version);
@@ -2022,7 +2408,7 @@ export class BeatStore {
 
   /** 清理指向某实体的未发送队列变更（不在途行；服务端改 id 去重后旧 id 不再有效） */
   private async clearUnsentChanges(entityId: string): Promise<void> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('entity_id', entityId).equalTo('request_id', '')
       .in('status', ['pending', 'rejected', 'failed', 'conflict']);
     await this.db().delete(pred);
@@ -2035,12 +2421,12 @@ export class BeatStore {
       'version': version,
       'synced_at': Date.now()
     };
-    await this.db().insert('sync_entity', ent, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+    await this.insertSyncEntity(ent);
   }
 
   /** 清除实体的本地版本记录（删除墓碑落地 / 旧 id 清理） */
   private async dropSyncEntity(entityId: string): Promise<void> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_entity');
+    const pred: relationalStore.RdbPredicates = this.entityPred();
     pred.equalTo('entity_id', entityId);
     await this.db().delete(pred);
   }
@@ -2189,7 +2575,7 @@ export class BeatStore {
 
   /** 查同实体最近一次入队载荷的 source（沿用记录原始来源），无记录回退 MANUAL */
   private async syncSourceOf(entityId: string): Promise<string> {
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('entity_id', entityId).orderByDesc('created_at').limitAs(1);
     const rs: relationalStore.ResultSet = await this.db().query(pred);
     let source: string = 'MANUAL';
@@ -2226,7 +2612,7 @@ export class BeatStore {
       BeatSyncMapper.buildWorkRecordPayload(this.settings, ymd, rec, source);
     const payloadJson: string = JSON.stringify(payload);
     // 全部可替换行（未推送 / 被拒 / 失败，均不在途）
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('entity_id', rec.id).equalTo('request_id', '')
       .in('status', ['pending', 'rejected', 'failed'])
       .orderByAsc('created_at');
@@ -2266,13 +2652,13 @@ export class BeatStore {
           'error_message': ''
         };
       }
-      const pred2: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+      const pred2: relationalStore.RdbPredicates = this.queuePred();
       pred2.equalTo('change_id', primary.changeId);
       await this.db().update(row, pred2);
       // 清除其余可替换行（内容已被本次编辑覆盖）
       for (let i = 0; i < items.length; i++) {
         if (items[i].changeId !== primary.changeId) {
-          const pred3: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+          const pred3: relationalStore.RdbPredicates = this.queuePred();
           pred3.equalTo('change_id', items[i].changeId);
           await this.db().delete(pred3);
         }
@@ -2295,13 +2681,13 @@ export class BeatStore {
       'next_retry_at': 0,
       'created_at': now
     };
-    await this.db().insert('sync_queue', row);
+    await this.insertQueueRow(row);
   }
 
   /** 编辑工时记录（时间/班次/标签/备注等）；登录且已同意云同步时入队 UPSERT 增量（同一本地事务） */
   async updateRecord(ymd: string, rec: BeatWorkRecord): Promise<void> {
     // 云同步：记录更新与入队同一本地事务，不允许"本地数据已变化但没入队"
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('work_record');
       pred.equalTo('id', rec.id);
@@ -2327,7 +2713,7 @@ export class BeatStore {
 
   async deleteRecord(ymd: string, id: string): Promise<void> {
     // 云同步：DELETE 入队与本地删除同一本地事务，不允许"本地数据已变化但没入队"
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       if (syncOn) {
         await this.syncEnqueueDelete(id);
@@ -2381,13 +2767,13 @@ export class BeatStore {
     const version: number = await this.syncEntityVersion(entityId);
     if (version === 0) {
       // 从未同步过：丢弃该记录全部队列变更
-      const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+      const pred: relationalStore.RdbPredicates = this.queuePred();
       pred.equalTo('entity_id', entityId);
       await this.db().delete(pred);
       return;
     }
     // 全部可替换行（未推送 / 被拒 / 失败，均不在途）
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('entity_id', entityId).equalTo('request_id', '')
       .in('status', ['pending', 'rejected', 'failed'])
       .orderByAsc('created_at');
@@ -2396,7 +2782,7 @@ export class BeatStore {
     rs.close();
     if (items.length > 0) {
       const primary: BeatSyncQueueItem = items[0];
-      const pred2: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+      const pred2: relationalStore.RdbPredicates = this.queuePred();
       pred2.equalTo('change_id', primary.changeId);
       const row: relationalStore.ValuesBucket = {
         'op': 'DELETE',
@@ -2413,7 +2799,7 @@ export class BeatStore {
       // 清除其余可替换行（UPSERT 后又 DELETE：整体替换成 DELETE）
       for (let i = 0; i < items.length; i++) {
         if (items[i].changeId !== primary.changeId) {
-          const pred3: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+          const pred3: relationalStore.RdbPredicates = this.queuePred();
           pred3.equalTo('change_id', items[i].changeId);
           await this.db().delete(pred3);
         }
@@ -2434,12 +2820,12 @@ export class BeatStore {
       'next_retry_at': 0,
       'created_at': now
     };
-    await this.db().insert('sync_queue', row);
+    await this.insertQueueRow(row);
   }
 
   /** 清空全部工时记录；云同步开启时全部删除与 DELETE 墓碑入队同一事务（含 resetAll 路径） */
   async clearRecords(): Promise<void> {
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       if (syncOn) {
         // 已同步记录入队 DELETE 墓碑，从未同步记录丢弃其队列变更（不发 DELETE）
@@ -2525,7 +2911,7 @@ export class BeatStore {
   private async syncEnqueueSettings(): Promise<void> {
     const now: number = Date.now();
     const payloadJson: string = await this.buildSettingsPayloadJson();
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('entity_id', 'settings').equalTo('request_id', '')
       .in('status', ['pending', 'rejected', 'failed'])
       .orderByAsc('created_at');
@@ -2563,13 +2949,13 @@ export class BeatStore {
           'error_message': ''
         };
       }
-      const pred2: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+      const pred2: relationalStore.RdbPredicates = this.queuePred();
       pred2.equalTo('change_id', primary.changeId);
       await this.db().update(row, pred2);
       // 清除其余可替换行（内容已被本次修改覆盖）
       for (let i = 0; i < items.length; i++) {
         if (items[i].changeId !== primary.changeId) {
-          const pred3: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+          const pred3: relationalStore.RdbPredicates = this.queuePred();
           pred3.equalTo('change_id', items[i].changeId);
           await this.db().delete(pred3);
         }
@@ -2590,7 +2976,7 @@ export class BeatStore {
       'next_retry_at': 0,
       'created_at': now
     };
-    await this.db().insert('sync_queue', row);
+    await this.insertQueueRow(row);
   }
 
   /**
@@ -2606,7 +2992,7 @@ export class BeatStore {
     }
     const sp: BeatSyncSettingsPayload = r.serverPayload as BeatSyncSettingsPayload;
     await this.applyServerSettings(sp, r.newVersion);
-    const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+    const pred: relationalStore.RdbPredicates = this.queuePred();
     pred.equalTo('change_id', it.changeId);
     const row: relationalStore.ValuesBucket = {
       'status': 'synced',
@@ -2639,7 +3025,7 @@ export class BeatStore {
       'version': newVersion,
       'synced_at': Date.now()
     };
-    await this.db().insert('sync_entity', ent, relationalStore.ConflictResolution.ON_CONFLICT_REPLACE);
+    await this.insertSyncEntity(ent);
     this.bumpVersion();
   }
 
@@ -2726,7 +3112,7 @@ export class BeatStore {
   async setShift(ymd: string, shift: string): Promise<void> {
     const now: number = Date.now();
     // 云同步：排班写入/删除与入队同一本地事务（shift 可映射才入队；清除走 DELETE）
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     const mapped: string | null = BeatSyncMapper.mapShift(shift);
     if (shift.length > 0) {
       await this.withTx(async (): Promise<void> => {
@@ -2771,7 +3157,7 @@ export class BeatStore {
     const g: BeatGoal = new BeatGoal(this.nextNum(), name, amount, date, reward, false);
     g.syncId = util.generateRandomUUID();
     g.updatedAt = now;
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       await this.db().insert('goal', this.goalToRow(g));
       if (syncOn) {
@@ -2790,7 +3176,7 @@ export class BeatStore {
   /** 删除存钱目标：登录且已同意云同步时先入队 DELETE 再物理删（同一事务） */
   async removeGoal(id: number): Promise<void> {
     const g: BeatGoal | null = this.findGoalById(id);
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       if (syncOn && g !== null && g.syncId.length > 0) {
         await this.syncEnqueueEntityDelete('GOAL', g.syncId);
@@ -2814,7 +3200,7 @@ export class BeatStore {
 
   /** 清空存钱目标：登录且已同意云同步时逐个入队 DELETE 再清表（同一事务） */
   async clearGoals(): Promise<void> {
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       if (syncOn) {
         for (let i = 0; i < this.goals.length; i++) {
@@ -2848,7 +3234,7 @@ export class BeatStore {
     g.notified = true;
     g.updatedAt = now;
     this.ensureGoalSyncId(g);
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('goal');
       pred.equalTo('id', id);
@@ -2890,7 +3276,7 @@ export class BeatStore {
       g.achievedAt = 0;
     }
     g.updatedAt = now;
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('goal');
       pred.equalTo('id', id);
@@ -2914,7 +3300,7 @@ export class BeatStore {
     const p: BeatPayroll = new BeatPayroll(this.nextNum(), month, gross, net, payDate, paid, note);
     p.syncId = util.generateRandomUUID();
     p.updatedAt = now;
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       await this.db().insert('payroll', this.payrollToRow(p));
       if (syncOn) {
@@ -2948,7 +3334,7 @@ export class BeatStore {
     p.note = note;
     p.updatedAt = now;
     this.ensurePayrollSyncId(p);
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       const pred: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('payroll');
       pred.equalTo('id', id);
@@ -2967,7 +3353,7 @@ export class BeatStore {
   /** 删除薪资台账：登录且已同意云同步时先入队 DELETE 再物理删（同一事务） */
   async removePayroll(id: number): Promise<void> {
     const p: BeatPayroll | null = this.findPayrollById(id);
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       if (syncOn && p !== null && p.syncId.length > 0) {
         await this.syncEnqueueEntityDelete('PAYROLL', p.syncId);
@@ -3029,7 +3415,7 @@ export class BeatStore {
     n.goalId = goal.syncId;
     n.syncId = util.generateRandomUUID();
     n.updatedAt = now;
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       await this.db().insert('notification', this.notificationToRow(n));
       if (syncOn) {
@@ -3053,7 +3439,7 @@ export class BeatStore {
    */
   async markAllNotificationsRead(): Promise<void> {
     const now: number = Date.now();
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     let toSync: BeatNotification[] = [];
     if (syncOn) {
       const predQ: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('notification');
@@ -3064,20 +3450,31 @@ export class BeatStore {
       }
       rsQ.close();
     }
+    // 本地已读状态独立落库，避免同步入队异常阻断"全部已读"界面效果
     await this.withTx(async (): Promise<void> => {
       const row: relationalStore.ValuesBucket = { 'read': 1, 'updated_at': now };
-      await this.db().update(row, new relationalStore.RdbPredicates('notification'));
-      for (let i = 0; i < toSync.length; i++) {
-        const n: BeatNotification = toSync[i];
-        await this.syncEnqueueEntityUpsert('NOTIFICATION', n.syncId,
-          JSON.stringify(BeatSyncMapper.buildNotificationPayload(n)), now);
-      }
+      const predAll: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('notification');
+      predAll.equalTo('read', 0);
+      await this.db().update(row, predAll);
     });
     this.notifications.forEach((n: BeatNotification) => {
       n.read = true;
     });
-    if (syncOn && this.onSyncEnqueued !== null) {
-      this.onSyncEnqueued();
+    // 云同步入队尽力而为，单条失败不影响本地已读生效
+    if (syncOn) {
+      for (let i = 0; i < toSync.length; i++) {
+        const n: BeatNotification = toSync[i];
+        try {
+          await this.syncEnqueueEntityUpsert('NOTIFICATION', n.syncId,
+            JSON.stringify(BeatSyncMapper.buildNotificationPayload(n)), now);
+        } catch (e) {
+          hilog.warn(DOMAIN, TAG, '全部已读同步入队失败（本地已读已生效）：ent=%{public}s',
+            n.syncId);
+        }
+      }
+      if (this.onSyncEnqueued !== null) {
+        this.onSyncEnqueued();
+      }
     }
     this.bumpVersion();
   }
@@ -3108,7 +3505,7 @@ export class BeatStore {
     }
     const n: BeatNotification = hit;
     const now: number = Date.now();
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     const needSync: boolean = syncOn && n.type === 'GOAL_ACHIEVED' && n.syncId.length > 0;
     n.read = true;
     n.updatedAt = now;
@@ -3141,7 +3538,7 @@ export class BeatStore {
       return;
     }
     const n: BeatNotification = hit;
-    const syncOn: boolean = this.account !== null && this.syncConsented;
+    const syncOn: boolean = this.canSyncNow();
     await this.withTx(async (): Promise<void> => {
       if (syncOn && n.type === 'GOAL_ACHIEVED' && n.syncId.length > 0) {
         await this.syncEnqueueEntityDelete('NOTIFICATION', n.syncId);
@@ -3182,9 +3579,43 @@ export class BeatStore {
     this.privacyAgreed = await this.kvGet('flag_privacy_agreed') === '1';
     this.gstTipSettings = await this.kvGet('flag_gst_tip_settings') === '1';
     this.gstTipRecord = await this.kvGet('flag_gst_tip_record') === '1';
-    this.syncConsented = await this.kvGet('sync_consented') === '1';
-    const pv: string | null = await this.kvGet('sync_policy_version');
+    await this.initLocalDataOwner();
+    this.syncConsented = await this.kvGet(this.syncKey('sync_consented')) === '1';
+    const pv: string | null = await this.kvGet(this.syncKey('sync_policy_version'));
     this.syncPolicyVersion = pv === null ? '' : pv;
+  }
+
+  /** 初始化本机数据归属并迁移旧版本全局同步键/队列行到归属账号命名空间 */
+  private async initLocalDataOwner(): Promise<void> {
+    const rawOwner: string | null = await this.kvGet('local_data_owner_id');
+    if (rawOwner !== null) {
+      this.dataOwnerId = rawOwner;
+      return;
+    }
+    const initialOwner: string = this.account !== null ? this.account.userId : '';
+    this.dataOwnerId = initialOwner;
+    await this.kvSet('local_data_owner_id', initialOwner);
+    if (initialOwner.length > 0) {
+      const predQ: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+      predQ.equalTo('owner_id', '');
+      const rowQ: relationalStore.ValuesBucket = { 'owner_id': initialOwner };
+      await this.db().update(rowQ, predQ);
+      const predE: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_entity');
+      predE.equalTo('owner_id', '');
+      const rowE: relationalStore.ValuesBucket = { 'owner_id': initialOwner };
+      await this.db().update(rowE, predE);
+    }
+    const oldKeys: string[] = ['sync_consented', 'sync_policy_version', 'sync_cursor',
+      'sync_backfill_done', 'sync_backfill_done_v2'];
+    for (let i = 0; i < oldKeys.length; i++) {
+      const oldVal: string | null = await this.kvGet(oldKeys[i]);
+      if (oldVal !== null) {
+        const newKey: string = this.syncKey(oldKeys[i]);
+        if (await this.kvGet(newKey) === null) {
+          await this.kvSet(newKey, oldVal);
+        }
+      }
+    }
   }
 
   isLogged(): boolean {
@@ -3206,39 +3637,44 @@ export class BeatStore {
   }
 
   async logout(): Promise<void> {
+    const ownerForLogout: string = this.queueOwnerId();
     this.account = null;
     this.syncConsented = false;
     await this.kvSet('account', '');
-    await this.kvSet('sync_consented', '0');
-    // 退出登录：重置补录标志，下次登录开启云同步需重新执行初次上传
-    await this.kvSet('sync_backfill_done', '0');
-    await this.kvSet('sync_backfill_done_v2', '0');
+    await this.kvSet(this.syncKeyForOwner(ownerForLogout, 'sync_consented'), '0');
+    // 退出登录：重置该账号补录标志，下次登录开启云同步需重新执行初次上传
+    await this.kvSet(this.syncKeyForOwner(ownerForLogout, 'sync_backfill_done'), '0');
+    await this.kvSet(this.syncKeyForOwner(ownerForLogout, 'sync_backfill_done_v2'), '0');
     this.bumpVersion();
   }
 
   /** 更新云同步同意状态（登录响应 / API-SYNC-04/05 刷新；policyVersion 传空则保留） */
   async setSyncConsented(v: boolean, policyVersion: string): Promise<void> {
     this.syncConsented = v;
-    await this.kvSet('sync_consented', v ? '1' : '0');
+    await this.kvSet(this.syncKey('sync_consented'), v ? '1' : '0');
     if (!v) {
       // 撤回同意：重置补录标志，下次重新开启云同步需重新执行初次上传
-      await this.kvSet('sync_backfill_done', '0');
-      await this.kvSet('sync_backfill_done_v2', '0');
+      await this.kvSet(this.syncKey('sync_backfill_done'), '0');
+      await this.kvSet(this.syncKey('sync_backfill_done_v2'), '0');
     }
     if (policyVersion.length > 0) {
       this.syncPolicyVersion = policyVersion;
-      await this.kvSet('sync_policy_version', policyVersion);
+      await this.kvSet(this.syncKey('sync_policy_version'), policyVersion);
     }
     this.bumpVersion();
   }
 
-  /** 补全/刷新本地账号昵称与头像（API-AUTH-05 返回，AUTH-010），仅在字段非空时覆盖 */
-  async updateAccountInfo(nickname: string, avatarUrl: string): Promise<void> {
+  /** 补全/刷新本地账号 ID、昵称与头像（API-AUTH-05 返回，AUTH-010），仅在字段非空时覆盖 */
+  async updateAccountInfo(userId: string, nickname: string, avatarUrl: string): Promise<void> {
     const acc: BeatAccount | null = this.account;
     if (acc === null) {
       return;
     }
     let changed: boolean = false;
+    if (userId.length > 0 && userId !== acc.userId) {
+      acc.userId = userId;
+      changed = true;
+    }
     if (nickname.length > 0 && nickname !== acc.nickname) {
       acc.nickname = nickname;
       changed = true;
@@ -3920,7 +4356,7 @@ export class BeatStore {
       if (bp === null || bp === undefined || bp.records === null || bp.records === undefined) {
         return '备份文件格式不正确';
       }
-      const syncOn: boolean = this.account !== null && this.syncConsented;
+      const syncOn: boolean = this.canSyncNow();
       // 备份中出现的记录 id（本地有而备份没有的记录 = 被导入覆盖删除）
       const incomingIds: Set<string> = new Set<string>();
       const keys: string[] = Object.keys(bp.records);
@@ -3938,7 +4374,7 @@ export class BeatStore {
       // 队列里已有变更的实体（导入同 id 记录时原地合并，避免双行）
       const queuedIds: Set<string> = new Set<string>();
       if (syncOn) {
-        const predQ: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+        const predQ: relationalStore.RdbPredicates = this.queuePred();
         const rsQ: relationalStore.ResultSet = await this.db().query(predQ);
         while (rsQ.goToNextRow()) {
           queuedIds.add(rsQ.getString(rsQ.getColumnIndex('entity_id')));

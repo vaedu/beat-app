@@ -132,6 +132,36 @@ class BeatHttpRespEnvelope {
 
 export class BeatHttp {
   private static accessToken: string = '';
+  /** 在途请求登记：账号切换时统一取消，避免旧账号请求与新登录并发 */
+  private static activeClients: http.HttpRequest[] = [];
+
+  private static registerClient(client: http.HttpRequest): void {
+    if (BeatHttp.activeClients.indexOf(client) < 0) {
+      BeatHttp.activeClients.push(client);
+    }
+  }
+
+  private static unregisterClient(client: http.HttpRequest): void {
+    const next: http.HttpRequest[] = [];
+    BeatHttp.activeClients.forEach((c: http.HttpRequest) => {
+      if (c !== client) {
+        next.push(c);
+      }
+    });
+    BeatHttp.activeClients = next;
+  }
+
+  static cancelAllInFlight(): void {
+    const list: http.HttpRequest[] = BeatHttp.activeClients;
+    BeatHttp.activeClients = [];
+    list.forEach((c: http.HttpRequest) => {
+      try {
+        c.destroy();
+      } catch (e) {
+        // 请求已结束，忽略
+      }
+    });
+  }
 
   static setAccessToken(token: string): void {
     BeatHttp.accessToken = token;
@@ -139,6 +169,11 @@ export class BeatHttp {
 
   static clearAccessToken(): void {
     BeatHttp.accessToken = '';
+  }
+
+  /** 内部临时切换 Token 时的快照（仅用于登录身份解析后恢复，不对外暴露） */
+  static snapshotAccessToken(): string {
+    return BeatHttp.accessToken;
   }
 
   /** 当前是否持有 Access Token（登录态判定，不暴露 Token 明文） */
@@ -192,6 +227,7 @@ export class BeatHttp {
       hilog.info(DOMAIN, TAG, 'HTTP 请求体：%{public}s', bodyHead);
     }
     const client: http.HttpRequest = http.createHttp();
+    BeatHttp.registerClient(client);
     try {
       const opts: http.HttpRequestOptions = {
         method: method,
@@ -229,6 +265,7 @@ export class BeatHttp {
         url, err.code, err.message);
       throw new BeatApiError(BeatLocalErr.NETWORK, '网络异常：' + err.code + ' ' + err.message);
     } finally {
+      BeatHttp.unregisterClient(client);
       client.destroy();
     }
   }
@@ -252,6 +289,7 @@ export class BeatHttp {
     const url: string = BeatApiConfig.baseUrl() + apiPrefix + path;
     hilog.info(DOMAIN, TAG, 'HTTP 原始请求：%{public}s %{public}s', String(method), url);
     const client: http.HttpRequest = http.createHttp();
+    BeatHttp.registerClient(client);
     if (cancel !== null) {
       cancel.attach(client);
     }
@@ -279,6 +317,7 @@ export class BeatHttp {
         url, err.code, err.message);
       throw new BeatApiError(BeatLocalErr.NETWORK, '网络异常：' + err.code + ' ' + err.message);
     } finally {
+      BeatHttp.unregisterClient(client);
       if (cancel !== null) {
         cancel.detach();
       }

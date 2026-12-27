@@ -45,7 +45,8 @@ export class BeatMigration {
   private static backgroundResume: boolean = false;
 
   private static isPausedBackground(): boolean {
-    return BeatMigration.backgroundResume && BeatRequestGate.isBackgroundPaused();
+    return BeatMigration.backgroundResume &&
+      (BeatRequestGate.isBackgroundPaused() || BeatStore.getInstance().hasOwnerMismatch());
   }
 
   /** MIG-012：本地存在未完成迁移状态时拦截新一轮计时（暂停后继续不受影响） */
@@ -111,7 +112,13 @@ export class BeatMigration {
     * 未初始化/未登录/未同意/无状态时自然跳过。
     */
   static async resumeSilently(): Promise<void> {
-    if (BeatRequestGate.isBackgroundPaused()) {
+    const ownerStore: BeatStore = BeatStore.getInstance();
+    if (BeatRequestGate.isBackgroundPaused() || ownerStore.hasOwnerMismatch()) {
+      if (ownerStore.hasOwnerMismatch()) {
+        hilog.info(DOMAIN, TAG,
+          '迁移恢复暂停：accountId=%{public}s dataOwnerId=%{public}s reason=ACCOUNT_OWNER_MISMATCH',
+          ownerStore.getCurrentAccountId(), ownerStore.getLocalDataOwnerId());
+      }
       return;
     }
     if (BeatMigration.resuming || BeatMigration.advancing > 0) {

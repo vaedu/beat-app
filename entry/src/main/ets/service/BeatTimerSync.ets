@@ -822,17 +822,21 @@ export class BeatTimerSync {
    * onConflict 仅对 START 的 409/50001 生效（UI 三选项弹窗）；无回调时置冲突挂起并通知。
    */
   static async flush(onConflict: ((other: BeatApiTimerSession) => void) | null): Promise<void> {
-    if (BeatRequestGate.isBackgroundPaused()) {
+    const store: BeatStore = BeatStore.getInstance();
+    if (BeatRequestGate.isBackgroundPaused() || store.hasOwnerMismatch()) {
+      hilog.info(DOMAIN, TAG,
+        '计时补报暂停：accountId=%{public}s dataOwnerId=%{public}s reason=%{public}s',
+        store.getCurrentAccountId(), store.getLocalDataOwnerId(),
+        store.hasOwnerMismatch() ? 'ACCOUNT_OWNER_MISMATCH' : BeatRequestGate.getPauseReason());
       return;
     }
-    const store: BeatStore = BeatStore.getInstance();
     if (BeatTimerSync.running) {
       return;
     }
     BeatTimerSync.running = true;
     try {
       for (let round: number = 0; round < 64; round++) {
-        if (BeatRequestGate.isBackgroundPaused()) {
+        if (BeatRequestGate.isBackgroundPaused() || store.hasOwnerMismatch()) {
           break;
         }
         if (BeatTimerSync.conflictPending) {

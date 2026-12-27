@@ -96,7 +96,8 @@ export class BeatSyncApi {
     const deviceId: string = await BeatTokenStore.getDeviceId();
     let path: string = '/sync/pull?deviceId=' + encodeURIComponent(deviceId) +
       '&limit=' + limit;
-    if (cursor.length > 0) {
+    // 约定：首次/全量拉取（游标为 '0' 或空）不传 cursor 参数，避免服务端将 '0' 视为非法游标/无权限
+    if (cursor.length > 0 && cursor !== '0') {
       path += '&cursor=' + encodeURIComponent(cursor);
     }
     const text: string = await BeatAuthApi.authed((): Promise<string> => {

@@ -10,7 +10,8 @@
  * - 退出登录（API-AUTH-03 本机 Token 吊销）/ 注销账号（API-AUTH-06，二次确认 + 7 天冷静期）
  * - 取消授权/暂不登录保持游客可用（AUTH-012）
  */
-import { common, bundleManager } from '@kit.AbilityKit';
+import { common } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { router } from '@kit.ArkUI';
 import { BeatStore } from '../data/BeatStore';
 import { BeatFmt } from '../utils/BeatFormat';
@@ -33,6 +34,8 @@ import {
 
 /** 云端数据查询调试入口总开关：自测完成，置 false 隐藏入口（调试页代码保留备用） */
 const SHOW_CLOUD_DEBUG: boolean = false;
+const OWN_DOMAIN: number = 0x0001;
+const OWN_TAG: string = 'AccountOwnership';
 
 /**
  * 云同步单独同意弹窗（PRV-004，区别于登录同意）：
@@ -154,6 +157,15 @@ export struct AccountSheet {
   @State cloudDbgShow: boolean = false;
   /** 调试后端环境选项：0=ngrok（REMOTE）、1=正式服（PROD），仅调试包可见 */
   @State dbgEnvIdx: number = 0;
+  /** 本地数据归属账号与当前目标账号不一致：暂停同步并等待用户选择 */
+  @State ownerMismatchShow: boolean = false;
+  @State mismatchOwnerId: string = '';
+  @State mismatchOwnerName: string = '';
+  @State mismatchTargetId: string = '';
+  @State mismatchTargetNick: string = '';
+
+  /** 待确认的新账号登录结果（归属冲突未处理前不覆盖本地 Token/账号） */
+  private pendingLoginData: BeatLoginData | null = null;
 
   private static readonly DBG_ENV_NAMES: string[] = ['ngrok（REMOTE）', '正式服（PROD）'];
 
@@ -179,7 +191,13 @@ export struct AccountSheet {
 
   aboutToAppear(): void {
     this.sync();
-    this.refreshConsent();
+    if (this.store.hasOwnerMismatch()) {
+      hilog.info(OWN_DOMAIN, OWN_TAG,
+        '检测到启动归属冲突：accountId=%{public}s dataOwnerId=%{public}s reason=ACCOUNT_OWNER_MISMATCH',
+        this.store.getCurrentAccountId(), this.store.getLocalDataOwnerId());
+    } else {
+      this.refreshConsent();
+    }
     this.refreshMigLabel();
     this.checkDebugMode();
     this.dbgEnvIdx = BeatApiConfig.currentEnv() === BeatEnv.PROD ? 1 : 0;
@@ -189,16 +207,10 @@ export struct AccountSheet {
     BeatAccountGuard.resume();
   }
 
-  /** 调试签名证书判定（appProvisionType=debug）：release 包不显示调试入口 */
+  /** 调试包判定（编译模式 + 调试证书 + 运行态联合校验）：发布包不显示调试入口 */
   private async checkDebugMode(): Promise<void> {
-    try {
-      const info: bundleManager.BundleInfo = await bundleManager.getBundleInfoForSelf(
-        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
-      this.debugMode = info.appInfo !== undefined && info.appInfo !== null &&
-        info.appInfo.appProvisionType === 'debug';
-    } catch (e) {
-      this.debugMode = false;
-    }
+    await BeatApiConfig.init(getContext(this));
+    this.debugMode = BeatApiConfig.isDebugBuild();
   }
 
   /** 调试后端环境 Select 选项 */
@@ -210,8 +222,13 @@ export struct AccountSheet {
     return out;
   }
 
-  /** 调试切换后端环境（REMOTE=ngrok 转发 / PROD=正式服），清内存 Token 避免跨环境串用 */
+  /** 调试切换后端环境（REMOTE=ngrok 转发 / PROD=正式服），仅调试包生效，清内存 Token 避免跨环境串用 */
   private pickDebugEnv(idx: number): void {
+    if (!BeatApiConfig.isDebugBuild()) {
+      this.onToast('发布版本已固定使用正式服务，不支持切换后端环境');
+      this.dbgEnvIdx = BeatApiConfig.currentEnv() === BeatEnv.PROD ? 1 : 0;
+      return;
+    }
     if (idx === this.dbgEnvIdx) {
       return;
     }
@@ -231,8 +248,26 @@ export struct AccountSheet {
       this.accAvatarUrl = acc.avatarUrl;
       this.accCreated = BeatFmt.fmtYmd(new Date(acc.createdAt));
     }
-    this.syncOn = this.store.syncConsented;
+    if (this.store.hasOwnerMismatch()) {
+      this.ownerMismatchShow = true;
+      this.mismatchOwnerId = this.store.getLocalDataOwnerId();
+      if (this.mismatchOwnerName.length === 0) {
+        this.mismatchOwnerName = this.maskAccountId(this.mismatchOwnerId);
+      }
+      this.mismatchTargetId = this.store.getCurrentAccountId();
+      if (acc !== null) {
+        this.mismatchTargetNick = acc.nickname;
+      }
+    }
+    this.syncOn = this.store.canSyncNow();
     this.refreshSyncStats();
+  }
+
+  private maskAccountId(id: string): string {
+    if (id.length === 0) {
+      return '游客';
+    }
+    return id.length > 8 ? id.substring(0, 8) + '…' : id;
   }
 
   private async refreshSyncStats(): Promise<void> {
@@ -243,7 +278,7 @@ export struct AccountSheet {
 
   /** 打开时刷新云同步同意状态（API-SYNC-04，他端撤回/政策升级时同步本地标志） */
   private async refreshConsent(): Promise<void> {
-    if (!this.store.isLogged()) {
+    if (!this.store.isLogged() || this.store.hasOwnerMismatch() || this.ownerMismatchShow) {
       return;
     }
     try {
@@ -256,22 +291,33 @@ export struct AccountSheet {
     }
   }
 
-  /** 开启云同步入口：未同意时先展示单独同意弹窗（PRV-004/009），已同意则直接同步 */
+  /** 开启云同步入口：先向服务端确认同意状态；未同意展示单独同意弹窗，已同意直接同步 */
   private openConsent(): void {
     if (this.busy) {
       return;
     }
-    if (this.syncOn) {
-      this.doSyncNow();
-      return;
-    }
     this.busy = true;
     BeatSyncApi.getConsent().then((c: BeatSyncConsent) => {
-      this.busy = false;
-      this.showConsentDialog(c.currentPolicyVersion);
+      this.store.setSyncConsented(c.consented, c.consented ? c.currentPolicyVersion : '').then((): void => {
+        this.busy = false;
+        this.sync();
+        if (c.consented) {
+          this.doSyncNow();
+        } else {
+          this.showConsentDialog(c.currentPolicyVersion);
+        }
+      }).catch((e: object): void => {
+        this.busy = false;
+        this.fail(e);
+      });
     }).catch((e: object) => {
       this.busy = false;
-      this.fail(e);
+      const err: BeatApiError = e as BeatApiError;
+      if (err.code === 20009 || err.httpStatus === 403) {
+        this.showConsentDialog(this.store.syncPolicyVersion);
+      } else {
+        this.fail(e);
+      }
     });
   }
 
@@ -404,6 +450,95 @@ export struct AccountSheet {
     this.onToast(BeatApiErrMsg.of(err));
   }
 
+  /** 新登录结果的账号 ID / 昵称提取 */
+  private loginUserId(data: BeatLoginData): string {
+    return data.user !== null && data.user.userId !== undefined ? data.user.userId : '';
+  }
+
+  private loginUserNickname(data: BeatLoginData): string {
+    return data.user !== null && data.user.nickname !== null && data.user.nickname !== undefined &&
+      data.user.nickname.length > 0 ? data.user.nickname : '华为用户';
+  }
+
+  /** 判断目标登录账号与本地数据归属是否冲突（含旧版本未归属同步数据） */
+  private async isOwnerConflict(data: BeatLoginData): Promise<boolean> {
+    const targetId: string = this.loginUserId(data);
+    if (targetId.length === 0) {
+      return false;
+    }
+    const ownerId: string = this.store.getLocalDataOwnerId();
+    if (ownerId.length > 0) {
+      return targetId !== ownerId;
+    }
+    if (this.store.hasLocalData() && await this.store.hasUnownedLegacySyncData()) {
+      return true;
+    }
+    return false;
+  }
+
+  /** 暂存归属冲突并展示三选项，不覆盖旧账号 Token/本地数据/队列 */
+  private enterOwnerMismatch(data: BeatLoginData, scene: string): void {
+    const targetId: string = this.loginUserId(data);
+    const ownerId: string = this.store.getLocalDataOwnerId();
+    const prevAcc = this.store.account;
+    this.pendingLoginData = data;
+    this.ownerMismatchShow = true;
+    this.mismatchOwnerId = ownerId;
+    if (ownerId.length === 0) {
+      this.mismatchOwnerName = '原账号（未归属）';
+    } else {
+      this.mismatchOwnerName = prevAcc !== null && prevAcc.userId === ownerId &&
+        prevAcc.nickname.length > 0 ? prevAcc.nickname : this.maskAccountId(ownerId);
+    }
+    this.mismatchTargetId = targetId;
+    this.mismatchTargetNick = this.loginUserNickname(data);
+    hilog.info(OWN_DOMAIN, OWN_TAG,
+      '归属冲突暂停同步：scene=%{public}s accountId=%{public}s dataOwnerId=%{public}s reason=ACCOUNT_OWNER_MISMATCH',
+      scene, targetId, ownerId);
+  }
+
+  /** 正式落地登录态（仅在归属校验通过、或用户已明确选择处理方式后调用） */
+  private async commitLogin(data: BeatLoginData, isSwitch: boolean, changed: boolean): Promise<void> {
+    await BeatAuthApi.applyLogin(data);
+    const nickname: string = this.store.account !== null
+      ? this.store.account.nickname : '华为用户';
+    let consented: boolean = this.store.syncConsented;
+    try {
+      const c: BeatSyncConsent = await BeatSyncApi.getConsent();
+      consented = c.consented;
+      await this.store.setSyncConsented(c.consented, c.consented ? c.currentPolicyVersion : '');
+    } catch (e) {
+      // 网络失败保持登录响应携带的同意状态
+    }
+    if (isSwitch) {
+      if (changed) {
+        await this.store.pushNotification('已切换账号', '当前登录账号：' + nickname +
+          (consented ? '，云同步已开启。' : '，可在账号管理中开启云同步。'));
+        this.onToast('已切换账号：' + nickname);
+      } else {
+        this.onToast('当前已是该账号');
+      }
+    } else {
+      if (!consented) {
+        await this.store.pushNotification('登录成功', '欢迎，' + nickname +
+          '！可在下方开启云同步，同步新建的工时记录。');
+      } else {
+        await this.store.pushNotification('登录成功', '欢迎，' + nickname +
+          '！云同步已开启，工时记录将自动同步到云端。');
+      }
+      this.onToast('登录成功');
+      if (consented && this.store.hasLocalData() && this.store.getLocalDataOwnerId().length === 0) {
+        this.showMigrate();
+      }
+    }
+    this.sync();
+    this.onStateChanged();
+    this.refreshMigLabel();
+    if (this.store.canSyncNow()) {
+      BeatSync.scheduleNow();
+    }
+  }
+
   /** 华为账号登录：授权码 → 后端换 Token → 本地落地（AUTH-001） */
   private async doLogin(): Promise<void> {
     if (this.busy) {
@@ -414,39 +549,17 @@ export struct AccountSheet {
       const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
       const code: string = await BeatHuaweiAuth.fetchAuthorizationCode(ctx, true);
       const data: BeatLoginData = await BeatAuthApi.login('INTERACTIVE', code);
-      await BeatAuthApi.applyLogin(data);
-      const nickname: string = this.store.account !== null
-        ? this.store.account.nickname : '华为用户';
-      // 登录后先向后端确认云同步同意状态（API-SYNC-04）：仅未开启时才提示可开启
-      let consented: boolean = this.store.syncConsented;
-      try {
-        const c: BeatSyncConsent = await BeatSyncApi.getConsent();
-        consented = c.consented;
-        await this.store.setSyncConsented(c.consented, c.consented ? c.currentPolicyVersion : '');
-      } catch (e) {
-        // 网络失败保持登录响应携带的同意状态
+      await BeatAuthApi.resolveLoginIdentity(data);
+      if (await this.isOwnerConflict(data)) {
+        this.enterOwnerMismatch(data, 'login');
+        return;
       }
-      if (!consented) {
-        await this.store.pushNotification('登录成功', '欢迎，' + nickname +
-          '！可在下方开启云同步，同步新建的工时记录。');
-      } else {
-        await this.store.pushNotification('登录成功', '欢迎，' + nickname +
-          '！云同步已开启，工时记录将自动同步到云端。');
-      }
-      this.sync();
-      this.onStateChanged();
-      this.onToast('登录成功');
-      // 已同意云同步的老用户登录后立即拉取云端数据（文档 2.4：登录后直接 Pull）
-      if (this.store.syncConsented) {
-        BeatSync.scheduleNow();
-      }
-      // MIG-001/003：已同意云同步且本机存在游客数据时引导迁移
-      if (this.store.syncConsented && this.store.hasLocalData()) {
-        this.showMigrate();
-      }
-      this.refreshMigLabel();
+      await this.commitLogin(data, false, false);
     } catch (e) {
       const err: BeatApiError = e as BeatApiError;
+      hilog.info(OWN_DOMAIN, OWN_TAG,
+        '登录失败未改动本地数据：accountId=%{public}s dataOwnerId=%{public}s reason=%{public}d',
+        this.store.getCurrentAccountId(), this.store.getLocalDataOwnerId(), err.code);
       if (err.code !== BeatLocalErr.USER_CANCEL) {
         this.fail(e);
       }
@@ -521,28 +634,173 @@ export struct AccountSheet {
     }
   }
 
-  /** 切换账号：重新拉起华为账号授权（复用现有登录接口），授权码换取新 Token 并覆盖本地登录态 */
+  /** 切换账号：重新拉起华为账号授权（复用现有登录接口），归属一致才落地，否则暂停同步等待用户选择 */
   private async doSwitchAccount(): Promise<void> {
     if (this.busy) {
       return;
     }
     this.busy = true;
+    const prevUserId: string = this.store.getCurrentAccountId();
     try {
+      await BeatAccountGuard.beginAccountSwitch();
+      hilog.info(OWN_DOMAIN, OWN_TAG,
+        '开始切换账号：accountId=%{public}s dataOwnerId=%{public}s reason=ACCOUNT_SWITCHING',
+        prevUserId, this.store.getLocalDataOwnerId());
       const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
       await BeatHuaweiAuth.cancelAuthorization(ctx);
       const code: string = await BeatHuaweiAuth.fetchAuthorizationCode(ctx, true);
       const data: BeatLoginData = await BeatAuthApi.login('INTERACTIVE', code);
-      const prevUserId: string = this.store.account !== null ? this.store.account.userId : '';
-      const newUserId: string = data.user !== null && data.user.userId !== undefined
-        ? data.user.userId : '';
+      await BeatAuthApi.resolveLoginIdentity(data);
+      const newUserId: string = this.loginUserId(data);
+      const ownerId: string = this.store.getLocalDataOwnerId();
+      hilog.info(OWN_DOMAIN, OWN_TAG,
+        '切换账号授权与登录返回：accountId=%{public}s dataOwnerId=%{public}s targetAccountId=%{public}s',
+        prevUserId, ownerId, newUserId);
+      if (await this.isOwnerConflict(data)) {
+        this.enterOwnerMismatch(data, 'switch');
+        BeatAccountGuard.endAccountSwitch();
+        return;
+      }
       const accountChanged: boolean = prevUserId.length > 0 && newUserId.length > 0 &&
         prevUserId !== newUserId;
-      await BeatAuthApi.applyLogin(data);
-      if (accountChanged) {
-        // 不同账号：重置上账号的同步队列/游标/版本与补录标志，避免旧账号同步状态串用
-        await this.store.syncResetLocalState();
-        await this.store.setSyncConsented(false, '');
-        await this.store.setSyncConsented(data.syncConsented === true, '');
+      await this.commitLogin(data, true, accountChanged);
+      BeatAccountGuard.endAccountSwitch();
+    } catch (e) {
+      const err: BeatApiError = e as BeatApiError;
+      hilog.info(OWN_DOMAIN, OWN_TAG,
+        '切换账号失败/取消，本地数据保持不变：accountId=%{public}s dataOwnerId=%{public}s reason=%{public}d',
+        prevUserId, this.store.getLocalDataOwnerId(), err.code);
+      BeatAccountGuard.endAccountSwitch();
+      if (err.code !== BeatLocalErr.USER_CANCEL) {
+        this.fail(e);
+      }
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** 选择一：保留本机原账号数据并继续使用原账号（丢弃本次新账号登录结果或退出新账号本地登录） */
+  private doKeepOwnerA(): void {
+    if (this.busy) {
+      return;
+    }
+    const fromOwner: string = this.store.getLocalDataOwnerId();
+    const persistedMismatch: boolean = this.store.hasOwnerMismatch();
+    hilog.info(OWN_DOMAIN, OWN_TAG,
+      '用户选择：choice=KEEP_OWNER_A accountId=%{public}s dataOwnerId=%{public}s result=pending_resume_owner',
+      this.store.getCurrentAccountId(), fromOwner);
+    this.pendingLoginData = null;
+    this.ownerMismatchShow = false;
+    if (persistedMismatch) {
+      this.busy = true;
+      BeatAuthApi.logout().then((): void => {
+        this.busy = false;
+        this.sync();
+        this.onStateChanged();
+        this.onToast('已保留本机原账号数据，请重新登录原账号以恢复同步');
+      }).catch((e: object): void => {
+        this.busy = false;
+        this.sync();
+        this.onStateChanged();
+        this.onToast('已保留本机原账号数据');
+      });
+    } else {
+      this.sync();
+      this.onStateChanged();
+      this.onToast('已保留本机原账号数据，未切换账号');
+    }
+  }
+
+  /** 选择二：清除本机原账号数据后使用新账号（二次确认，确认前不清任何数据） */
+  private confirmClearOwnerDataUseB(): void {
+    if (this.busy) {
+      return;
+    }
+    AlertDialog.show({
+      title: '清除本机原账号数据',
+      message: '将清除本机归属于原账号的工时记录、目标、台账、排班、通知与待同步队列，且无法恢复；随后使用当前新账号。确定继续吗？',
+      primaryButton: {
+        value: '取消',
+        action: () => {
+        }
+      },
+      secondaryButton: {
+        value: '确认清除并使用新账号',
+        fontColor: BeatTheme.RED,
+        action: () => {
+          this.executeClearOwnerDataUseB();
+        }
+      }
+    });
+  }
+
+  private async executeClearOwnerDataUseB(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    this.busy = true;
+    const data: BeatLoginData | null = this.pendingLoginData;
+    const fromOwner: string = this.mismatchOwnerId.length > 0
+      ? this.mismatchOwnerId : this.store.getLocalDataOwnerId();
+    try {
+      if (data !== null) {
+        await BeatAuthApi.applyLogin(data);
+      }
+      await this.store.clearLocalAccountDataForOwner(fromOwner);
+      const toAccountId: string = this.store.getCurrentAccountId();
+      await this.store.bindLocalDataOwner(toAccountId);
+      // 目标账号从游标 0 全量拉取云端数据，避免旧游标/版本表导致云端有数据但拉不下来
+      await this.store.resetSyncStateForOwnerFreshPull(toAccountId);
+      let consented: boolean = this.store.syncConsented;
+      try {
+        const c: BeatSyncConsent = await BeatSyncApi.getConsent();
+        consented = c.consented;
+        await this.store.setSyncConsented(c.consented, c.consented ? c.currentPolicyVersion : '');
+      } catch (e) {
+        // 网络失败保持登录响应同意状态
+      }
+      this.pendingLoginData = null;
+      this.ownerMismatchShow = false;
+      hilog.info(OWN_DOMAIN, OWN_TAG,
+        '用户选择：choice=CLEAR_OWNER_DATA_USE_B fromOwnerId=%{public}s accountId=%{public}s dataOwnerId=%{public}s result=success',
+        fromOwner, toAccountId, this.store.getLocalDataOwnerId());
+      this.sync();
+      this.onStateChanged();
+      this.refreshMigLabel();
+      this.onToast('已清除原账号本机数据，当前使用新账号');
+    } catch (e) {
+      hilog.warn(OWN_DOMAIN, OWN_TAG,
+        '用户选择：choice=CLEAR_OWNER_DATA_USE_B fromOwnerId=%{public}s accountId=%{public}s result=failed',
+        fromOwner, this.store.getCurrentAccountId());
+      this.fail(e);
+      this.sync();
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** 选择三：进入已有数据迁移流程，把本机原账号数据显式迁移到新账号（需新账号已开启云同步） */
+  private async executeMigrateOwnerDataToB(): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    const data: BeatLoginData | null = this.pendingLoginData;
+    const fromOwner: string = this.mismatchOwnerId.length > 0
+      ? this.mismatchOwnerId : this.store.getLocalDataOwnerId();
+    if (data !== null && data.syncConsented !== true) {
+      hilog.info(OWN_DOMAIN, OWN_TAG,
+        '用户选择：choice=MIGRATE_OWNER_DATA_TO_B accountId=%{public}s dataOwnerId=%{public}s result=blocked_no_consent',
+        this.loginUserId(data), fromOwner);
+      this.onToast('新账号尚未开启云同步，请先开启云同步后再迁移，或选择其他方式');
+      return;
+    }
+    this.busy = true;
+    hilog.info(OWN_DOMAIN, OWN_TAG,
+      '用户选择：choice=MIGRATE_OWNER_DATA_TO_B fromOwnerId=%{public}s activeAccountId=%{public}s',
+      fromOwner, data !== null ? this.loginUserId(data) : this.store.getCurrentAccountId());
+    try {
+      if (data !== null) {
+        await BeatAuthApi.applyLogin(data);
       }
       let consented: boolean = this.store.syncConsented;
       try {
@@ -550,25 +808,50 @@ export struct AccountSheet {
         consented = c.consented;
         await this.store.setSyncConsented(c.consented, c.consented ? c.currentPolicyVersion : '');
       } catch (e) {
-        // 网络失败保持登录响应携带的同意状态
+        // 网络失败保持登录响应同意状态
       }
-      const nickname: string = this.store.account !== null
-        ? this.store.account.nickname : '华为用户';
-      if (accountChanged) {
-        await this.store.pushNotification('已切换账号', '当前登录账号：' + nickname +
-          (consented ? '，云同步已开启。' : '，可在账号管理中开启云同步。'));
-        this.onToast('已切换账号：' + nickname);
+      if (!consented) {
+        this.pendingLoginData = null;
+        this.ownerMismatchShow = this.store.hasOwnerMismatch();
+        this.sync();
+        hilog.info(OWN_DOMAIN, OWN_TAG,
+          '用户选择：choice=MIGRATE_OWNER_DATA_TO_B result=blocked_no_consent accountId=%{public}s dataOwnerId=%{public}s',
+          this.store.getCurrentAccountId(), this.store.getLocalDataOwnerId());
+        this.onToast('新账号尚未开启云同步，无法迁移；本机数据已保留');
+        return;
+      }
+      const msg: string = await BeatMigration.startMigration();
+      const migrated: boolean = msg.startsWith('迁移已完成') || msg.startsWith('迁移完成');
+      if (migrated) {
+        const toAccountId: string = this.store.getCurrentAccountId();
+        await this.store.finishMigrationOwnershipTransfer(fromOwner, toAccountId);
+        this.pendingLoginData = null;
+        this.ownerMismatchShow = false;
+        this.sync();
+        this.onStateChanged();
+        this.refreshMigLabel();
+        hilog.info(OWN_DOMAIN, OWN_TAG,
+          '用户选择：choice=MIGRATE_OWNER_DATA_TO_B fromOwnerId=%{public}s accountId=%{public}s result=success',
+          fromOwner, toAccountId);
+        this.onToast('本机数据已迁移到新账号');
       } else {
-        this.onToast('当前已是该账号');
+        this.pendingLoginData = null;
+        this.ownerMismatchShow = this.store.hasOwnerMismatch();
+        this.sync();
+        this.refreshMigLabel();
+        hilog.info(OWN_DOMAIN, OWN_TAG,
+          '用户选择：choice=MIGRATE_OWNER_DATA_TO_B result=not_completed accountId=%{public}s dataOwnerId=%{public}s',
+          this.store.getCurrentAccountId(), this.store.getLocalDataOwnerId());
+        this.onToast(msg);
       }
-      this.sync();
-      this.onStateChanged();
-      this.refreshMigLabel();
     } catch (e) {
-      const err: BeatApiError = e as BeatApiError;
-      if (err.code !== BeatLocalErr.USER_CANCEL) {
-        this.fail(e);
-      }
+      this.pendingLoginData = null;
+      this.ownerMismatchShow = this.store.hasOwnerMismatch();
+      this.sync();
+      hilog.warn(OWN_DOMAIN, OWN_TAG,
+        '用户选择：choice=MIGRATE_OWNER_DATA_TO_B result=failed accountId=%{public}s dataOwnerId=%{public}s',
+        this.store.getCurrentAccountId(), this.store.getLocalDataOwnerId());
+      this.onToast('迁移失败，本机数据已保留');
     } finally {
       this.busy = false;
     }
@@ -672,11 +955,78 @@ export struct AccountSheet {
     })
   }
 
+  @Builder
+  ownerMismatchPanel() {
+    Column({ space: 14 }) {
+      Text('⚠️')
+        .fontSize(44)
+        .margin({ top: 8 })
+      Text('本机数据归属不一致')
+        .fontSize(20)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(BeatTheme.TEXT)
+      Text('当前登录账号：' + this.mismatchTargetNick + '\n本机数据归属：' +
+        (this.mismatchOwnerName.length > 0 ? this.mismatchOwnerName : this.maskAccountId(this.mismatchOwnerId)))
+        .fontSize(14)
+        .fontColor(BeatTheme.TEXT)
+        .textAlign(TextAlign.Center)
+        .lineHeight(22)
+      Text('为避免把原账号的本地数据与待同步队列发送到新账号，云同步已暂停。请选择处理方式：')
+        .fontSize(13)
+        .fontColor(BeatTheme.TEXT2)
+        .textAlign(TextAlign.Center)
+        .lineHeight(20)
+      Button(this.busy ? '处理中…' : '保留本机数据，继续使用原账号')
+        .width('100%')
+        .height(44)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor('#FFFFFF')
+        .backgroundColor(BeatTheme.PRIMARY)
+        .borderRadius(22)
+        .enabled(!this.busy)
+        .onClick(() => {
+          this.doKeepOwnerA();
+        })
+      Button(this.busy ? '处理中…' : '清除本机原账号数据后使用新账号')
+        .width('100%')
+        .height(44)
+        .fontSize(14)
+        .fontColor(BeatTheme.RED)
+        .backgroundColor(BeatTheme.BG)
+        .borderRadius(22)
+        .enabled(!this.busy)
+        .onClick(() => {
+          this.confirmClearOwnerDataUseB();
+        })
+      Button(this.busy ? '处理中…' : '将本机数据迁移到新账号')
+        .width('100%')
+        .height(44)
+        .fontSize(14)
+        .fontColor(BeatTheme.PRIMARY)
+        .backgroundColor(BeatTheme.BG)
+        .borderRadius(22)
+        .enabled(!this.busy)
+        .onClick(() => {
+          this.executeMigrateOwnerDataToB();
+        })
+      Text('未作出选择前，本机记录与待同步队列不会被清理，也不会发送同步请求。')
+        .fontSize(11)
+        .fontColor(BeatTheme.TEXT2)
+        .textAlign(TextAlign.Center)
+        .padding({ top: 2, bottom: 6 })
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Center)
+  }
+
   build() {
     Scroll() {
       Row() {
         Column({ space: 14 }) {
-        if (!this.logged) {
+        if (this.ownerMismatchShow) {
+          this.ownerMismatchPanel()
+        } else if (!this.logged) {
           // ===== 未登录 =====
           Text('💰')
             .fontSize(44)

@@ -222,20 +222,25 @@ export class BeatSyncMapper {
    */
   static serverRecordToLocal(sr: BeatSyncServerRecord): BeatWorkRecord {
     const laps: BeatLap[] = [];
-    sr.segments.forEach((seg: BeatSyncWorkSegment) => {
+    const segs: BeatSyncWorkSegment[] = sr.segments !== null && sr.segments !== undefined
+      ? sr.segments : [];
+    segs.forEach((seg: BeatSyncWorkSegment) => {
       let rate: number = 0;
-      if (seg.parts.length > 0) {
-        rate = seg.parts[0].rateCentsPerHour / 100;
+      const parts = seg.parts !== null && seg.parts !== undefined ? seg.parts : [];
+      if (parts.length > 0) {
+        rate = parts[0].rateCentsPerHour / 100;
       }
       laps.push(new BeatLap(seg.durationMs, rate, seg.earnCents / 100));
     });
     const tags: string[] = [];
-    sr.tags.forEach((t: string) => {
+    const rawTags: string[] = sr.tags !== null && sr.tags !== undefined ? sr.tags : [];
+    rawTags.forEach((t: string) => {
       tags.push(t);
     });
+    const note: string = sr.note !== null && sr.note !== undefined ? sr.note : '';
     const rec: BeatWorkRecord = new BeatWorkRecord(sr.id, sr.startAt, sr.endAt, sr.durationMs,
-      sr.totalEarnCents / 100, laps, BeatSyncMapper.reverseShift(sr.shift), tags, sr.note);
-    rec.conflictOf = sr.conflictOf === null ? '' : sr.conflictOf;
+      sr.totalEarnCents / 100, laps, BeatSyncMapper.reverseShift(sr.shift), tags, note);
+    rec.conflictOf = sr.conflictOf === null || sr.conflictOf === undefined ? '' : sr.conflictOf;
     return rec;
   }
 

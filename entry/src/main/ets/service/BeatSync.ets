@@ -37,7 +37,8 @@ import {
   BeatSyncPushChange, BeatSyncPushReq, BeatSyncPushData, BeatSyncPushItemResult,
   BeatSyncWorkRecordPayload, BeatSyncSettingsPayload, BeatSyncPullData,
   BeatSyncServerChange, BeatSyncWorkSegment, BeatSyncPricingPart, BeatSyncGoalPayload,
-  BeatSyncSchedulePayload, BeatSyncPayrollPayload, BeatSyncNotificationPayload
+  BeatSyncSchedulePayload, BeatSyncPayrollPayload, BeatSyncNotificationPayload,
+  BeatSyncConsent
 } from '../api/BeatApiModels';
 import { BeatSyncQueueItem, BeatSyncQueueStats, BeatSyncRetryOutcome, BeatSyncPullApply } from '../model/BeatModels';
 import { BeatSyncError } from '../utils/BeatSyncError';
@@ -118,13 +119,55 @@ export class BeatSync {
     BeatSync.scheduleNow();
   }
 
+  /** 切换账号时取消在途同步轮：HTTP 已统一 destroy，等待当前轮落地退出避免与新账号并发 */
+  static async cancelInFlightForSwitch(): Promise<void> {
+    BeatSync.pauseBackground();
+    const inflight: Promise<BeatSyncSummary> | null = BeatSync.runningPromise;
+    if (inflight !== null) {
+      try {
+        await inflight;
+      } catch (e) {
+        // 取消失败忽略，轮次内部已捕获
+      }
+    }
+  }
+
   private static isBackgroundPaused(): boolean {
     return BeatSync.bgPaused || BeatRequestGate.isBackgroundPaused();
   }
 
+  private static hasOwnerMismatch(): boolean {
+    return BeatStore.getInstance().hasOwnerMismatch();
+  }
+
+  private static syncBlockReason(): string {
+    const store: BeatStore = BeatStore.getInstance();
+    if (store.hasOwnerMismatch()) {
+      return 'ACCOUNT_OWNER_MISMATCH';
+    }
+    if (BeatRequestGate.isBackgroundPaused()) {
+      return BeatRequestGate.getPauseReason().length > 0 ? BeatRequestGate.getPauseReason() : 'PAUSED';
+    }
+    if (BeatSync.bgPaused) {
+      return 'ACCOUNT_MANAGE';
+    }
+    return '';
+  }
+
+  private static logSyncGate(context: string, reason: string): void {
+    const store: BeatStore = BeatStore.getInstance();
+    const queueOwner: string = store.hasOwnerMismatch() ?
+      store.getLocalDataOwnerId() : store.getSyncQueueOwnerId();
+    hilog.info(DOMAIN, TAG,
+      '同步门禁拦截：scene=%{public}s accountId=%{public}s dataOwnerId=%{public}s queueOwnerId=%{public}s reason=%{public}s',
+      context, store.getCurrentAccountId(), store.getLocalDataOwnerId(), queueOwner, reason);
+  }
+
   /** 后台触发：异步执行推送循环，不阻塞调用方 */
   static scheduleNow(): void {
-    if (BeatSync.isBackgroundPaused()) {
+    const blockReason: string = BeatSync.syncBlockReason();
+    if (blockReason.length > 0) {
+      BeatSync.logSyncGate('scheduleNow', blockReason);
       return;
     }
     BeatSync.init();
@@ -137,8 +180,16 @@ export class BeatSync {
   static async syncNow(): Promise<string> {
     BeatSync.init();
     const store: BeatStore = BeatStore.getInstance();
+    if (BeatRequestGate.isBackgroundPaused() && BeatRequestGate.getPauseReason() === 'ACCOUNT_SWITCHING') {
+      BeatSync.logSyncGate('syncNow', BeatSync.syncBlockReason());
+      return '账号切换中，已暂停同步';
+    }
     if (!store.isLogged()) {
       return '请先登录华为账号';
+    }
+    if (store.hasOwnerMismatch()) {
+      BeatSync.logSyncGate('syncNow', 'ACCOUNT_OWNER_MISMATCH');
+      return '本机数据归属其他账号，云同步已暂停，请先处理账号数据归属';
     }
     if (!store.syncConsented) {
       return '云同步未开启，请先开启云同步';
@@ -218,7 +269,10 @@ export class BeatSync {
     }
     BeatSync.init();
     const store: BeatStore = BeatStore.getInstance();
-    if (!store.isLogged() || !store.syncConsented) {
+    if (!store.isLogged() || !store.syncConsented || store.hasOwnerMismatch()) {
+      if (store.hasOwnerMismatch()) {
+        BeatSync.logSyncGate('pullForRemoteEnd', 'ACCOUNT_OWNER_MISMATCH');
+      }
       return [];
     }
     const collector: BeatSyncServerChange[] = [];
@@ -239,6 +293,10 @@ export class BeatSync {
    */
   static async backfillOnce(): Promise<void> {
     const store: BeatStore = BeatStore.getInstance();
+    if (store.hasOwnerMismatch()) {
+      BeatSync.logSyncGate('backfillOnce', 'ACCOUNT_OWNER_MISMATCH');
+      return;
+    }
     if (!store.isLogged() || !store.syncConsented || BeatSync.backfilling) {
       return;
     }
@@ -264,6 +322,10 @@ export class BeatSync {
   /** 同步轮兜底：开启云同步后尚未执行过补录（v1 或 v2）时先补录（doConsent 已直接执行过则跳过） */
   private static async ensureBackfill(): Promise<void> {
     const store: BeatStore = BeatStore.getInstance();
+    if (store.hasOwnerMismatch()) {
+      BeatSync.logSyncGate('ensureBackfill', 'ACCOUNT_OWNER_MISMATCH');
+      return;
+    }
     if (!store.isLogged() || !store.syncConsented) {
       return;
     }
@@ -277,15 +339,27 @@ export class BeatSync {
   private static async run(allowWhilePaused: boolean = false): Promise<BeatSyncSummary> {
     const store: BeatStore = BeatStore.getInstance();
     const out: BeatSyncSummary = new BeatSyncSummary();
-    if (!allowWhilePaused && BeatSync.isBackgroundPaused()) {
-      hilog.info(DOMAIN, TAG, 'sync 循环跳过：账号管理期间暂停后台同步');
+    if (store.hasOwnerMismatch()) {
+      BeatSync.logSyncGate('run', 'ACCOUNT_OWNER_MISMATCH');
+      out.lastError = '本机数据归属其他账号，云同步已暂停';
       return out;
     }
+    if (!allowWhilePaused && BeatSync.isBackgroundPaused()) {
+      BeatSync.logSyncGate('run', BeatSync.syncBlockReason());
+      return out;
+    }
+    // 本机无业务数据时先自愈同步游标/版本，避免旧游标导致云端数据拉不下来
+    await store.repairEmptyLocalSyncStateIfNeeded();
     // 兜底：开启云同步后的初次上传（补录）未执行时先入队历史数据
     await BeatSync.ensureBackfill();
     for (let iter: number = 0; iter < MAX_LOOPS; iter++) {
+      if (store.hasOwnerMismatch()) {
+        BeatSync.logSyncGate('runLoop', 'ACCOUNT_OWNER_MISMATCH');
+        out.lastError = '本机数据归属其他账号，云同步已暂停';
+        break;
+      }
       if (!allowWhilePaused && BeatSync.isBackgroundPaused()) {
-        hilog.info(DOMAIN, TAG, 'sync 循环退出：账号管理期间暂停后台同步');
+        BeatSync.logSyncGate('runLoop', BeatSync.syncBlockReason());
         break;
       }
       if (!store.isLogged() || !store.syncConsented) {
@@ -325,12 +399,13 @@ export class BeatSync {
     }
     // Push 结束后执行 Pull（文档 3.4 第 4 步：队列清空后 Pull；含失败残留时也拉取，
     // 失败项本地有未上传修改会被 Pull 跳过规则保护，不会覆盖本地编辑）
-    if (store.isLogged() && store.syncConsented && !out.consentMissing &&
+    if (store.isLogged() && store.syncConsented && !out.consentMissing && !store.hasOwnerMismatch() &&
       (allowWhilePaused || !BeatSync.isBackgroundPaused())) {
       try {
         await BeatSync.pullAll(out, allowWhilePaused);
       } catch (e) {
         hilog.error(DOMAIN, TAG, 'pull loop failed: %{public}s', JSON.stringify(e));
+        out.lastError = '云端数据落地失败，请稍后重试';
       }
     }
     // 同步成功提示（通知中心，手动同步另有 Toast）
@@ -356,8 +431,12 @@ export class BeatSync {
     const store: BeatStore = BeatStore.getInstance();
     let fullResynced: boolean = false;
     for (let page: number = 0; page < MAX_PULL_PAGES; page++) {
+      if (store.hasOwnerMismatch()) {
+        BeatSync.logSyncGate('pullAll', 'ACCOUNT_OWNER_MISMATCH');
+        break;
+      }
       if (!allowWhilePaused && BeatSync.isBackgroundPaused()) {
-        hilog.info(DOMAIN, TAG, 'pull 中止：账号管理期间暂停后台同步');
+        BeatSync.logSyncGate('pullAll', BeatSync.syncBlockReason());
         break;
       }
       const cursor: string = await store.syncGetCursor();
@@ -377,10 +456,12 @@ export class BeatSync {
           hilog.error(DOMAIN, TAG, 'pull 40002 持续失败，中止本轮 Pull');
           break;
         }
-        if (err.code === 20009) {
+        if (err.code === 20009 || (err.httpStatus === 403 && await BeatSync.serverConsentMissing())) {
           await store.setSyncConsented(false, '');
           out.consentMissing = true;
-          hilog.warn(DOMAIN, TAG, 'pull 20009 SYNC_CONSENT_REQUIRED，停止同步，等待用户开启云同步');
+          hilog.warn(DOMAIN, TAG,
+            'pull 云同步未同意（code=%{public}d http=%{public}d），停止同步，等待用户开启云同步',
+            err.code, err.httpStatus);
           break;
         }
         hilog.warn(DOMAIN, TAG,
@@ -405,8 +486,11 @@ export class BeatSync {
       out.pulled += applied.applied;
       out.pullSkipped += applied.skipped;
       hilog.info(DOMAIN, TAG,
-        'pull 第 %{public}d 页：应用 %{public}d 条、跳过 %{public}d 条，hasMore=%{public}s',
-        page + 1, applied.applied, applied.skipped, String(data.hasMore));
+        'pull 第 %{public}d 页：应用 %{public}d 条、跳过 %{public}d 条、失败 %{public}d 条，hasMore=%{public}s',
+        page + 1, applied.applied, applied.skipped, applied.failed, String(data.hasMore));
+      if (applied.failed > 0) {
+        out.lastError = '部分云端数据落地失败（' + applied.failed + ' 条），请稍后重试';
+      }
       // 他端结束感知收集：本轮 Pull 读到的 WORK_RECORD 变更（应用/跳过均收集，
       // 跳过仅表示本地已有更新或未上传修改，云端记录仍存在，可作结束时间依据）
       const collector: BeatSyncServerChange[] | null = BeatSync.pullCollector;
@@ -441,10 +525,10 @@ export class BeatSync {
       const due: string = it.nextRetryAt <= now ? 'due'
         : (Math.ceil((it.nextRetryAt - now) / 1000) + 's后');
       hilog.info(DOMAIN, TAG,
-        'queue[%{public}d] chg=%{public}s ent=%{public}s op=%{public}s base=%{public}d status=%{public}s req=%{public}s retry=%{public}d next=%{public}s err=%{public}d:%{public}s payloadLen=%{public}d head=%{public}s',
-        i, it.changeId.substring(0, 8), it.entityId.substring(0, 8), it.op, it.baseVersion,
-        it.status, it.requestId.substring(0, 8), it.retryCount, due, it.errorCode,
-        it.errorMessage, it.payload.length, it.payload.substring(0, 120));
+        'queue[%{public}d] chg=%{public}s ent=%{public}s type=%{public}s op=%{public}s base=%{public}d status=%{public}s req=%{public}s retry=%{public}d next=%{public}s err=%{public}d payloadLen=%{public}d',
+        i, it.changeId.substring(0, 8), it.entityId.substring(0, 8), it.entityType, it.op,
+        it.baseVersion, it.status, it.requestId.substring(0, 8), it.retryCount, due,
+        it.errorCode, it.payload.length);
     }
   }
 
@@ -678,9 +762,17 @@ export class BeatSync {
   static async retryFailedManual(): Promise<string> {
     BeatSync.init();
     const store: BeatStore = BeatStore.getInstance();
+    if (BeatRequestGate.isBackgroundPaused() && BeatRequestGate.getPauseReason() === 'ACCOUNT_SWITCHING') {
+      BeatSync.logSyncGate('retryFailedManual', BeatSync.syncBlockReason());
+      return '账号切换中，已暂停同步';
+    }
     if (!store.isLogged()) {
       hilog.warn(DOMAIN, TAG, '手动重试失败项：未登录，直接返回');
       return '请先登录华为账号';
+    }
+    if (store.hasOwnerMismatch()) {
+      BeatSync.logSyncGate('retryFailedManual', 'ACCOUNT_OWNER_MISMATCH');
+      return '本机数据归属其他账号，云同步已暂停，请先处理账号数据归属';
     }
     if (!store.syncConsented) {
       hilog.warn(DOMAIN, TAG, '手动重试失败项：云同步未开启，直接返回');
@@ -710,17 +802,30 @@ export class BeatSync {
     return msg;
   }
 
+  /** 403 是否为服务端确认的云同步未同意（复核 consent，避免其他 403 被误判为未授权/清掉本地同意状态） */
+  private static async serverConsentMissing(): Promise<boolean> {
+    try {
+      const c: BeatSyncConsent = await BeatSyncApi.getConsent();
+      return !c.consented;
+    } catch (e) {
+      const err: BeatApiError = e as BeatApiError;
+      return err.code === 20009 || err.httpStatus === 403;
+    }
+  }
+
   /** Push 请求级失败处理：保留队列，按错误类型决定重试策略 */
   private static async handlePushError(err: BeatApiError, items: BeatSyncQueueItem[],
     out: BeatSyncSummary): Promise<void> {
     const store: BeatStore = BeatStore.getInstance();
-    if (err.code === 20009) {
+    if (err.code === 20009 || (err.httpStatus === 403 && await BeatSync.serverConsentMissing())) {
       // 云同步未同意/政策版本过期：停止同步，清 requestId（该请求未入幂等记录），
       // 重新同意后以新 requestId 重试（changeId 不变）
       await store.syncClearRequestIds(items);
       await store.setSyncConsented(false, '');
       out.consentMissing = true;
-      hilog.warn(DOMAIN, TAG, 'push 20009 SYNC_CONSENT_REQUIRED，停止同步，等待用户开启云同步');
+      hilog.warn(DOMAIN, TAG,
+        'push 云同步未同意（code=%{public}d http=%{public}d），停止同步，等待用户开启云同步',
+        err.code, err.httpStatus);
       return;
     }
     if (err.code === 10004 || err.code === 10005) {

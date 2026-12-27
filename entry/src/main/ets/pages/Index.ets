@@ -14,6 +14,7 @@ import { BeatBreakpoint } from '../utils/BeatBreakpoint';
 import { BeatFmt } from '../utils/BeatFormat';
 import { BeatNotification } from '../model/BeatModels';
 import { BeatAuthApi } from '../api/BeatAuthApi';
+import { BeatApiConfig } from '../api/BeatApiConfig';
 import { BeatSync } from '../service/BeatSync';
 import { BeatSessionVerify } from '../service/BeatSessionVerify';
 import { BeatTimerSync } from '../service/BeatTimerSync';
@@ -126,6 +127,7 @@ struct Index {
   }
 
   private async init(): Promise<void> {
+    await BeatApiConfig.init(getContext(this));
     await BeatStore.init(getContext(this));
     await BeatHoliday.init(getContext(this));
     // 恢复持久化主题：应用内强制深色优先，否则跟随系统（设置已在 init 中加载）
@@ -189,7 +191,16 @@ struct Index {
     if (restored) {
       this.onVersionChange();
     }
-    // 云同步：注册入队回调并触发一轮推送（未登录/未同意时循环自然退出）
+    // 账号归属隔离：本地数据归属与当前账号不一致时暂停云同步并明确提示用户处理
+    if (this.store.hasOwnerMismatch()) {
+      hilog.info(DOMAIN, TAG,
+        '启动归属冲突：accountId=%{public}s dataOwnerId=%{public}s reason=ACCOUNT_OWNER_MISMATCH',
+        this.store.getCurrentAccountId(), this.store.getLocalDataOwnerId());
+      await this.store.pushNotification('云同步已暂停',
+        '本机数据归属原账号，与当前登录账号不一致。请前往「我的-管理账号」选择保留原账号数据、清除本机数据或迁移数据。');
+      this.toast('本机数据归属不一致，云同步已暂停');
+    }
+    // 云同步：注册入队回调并触发一轮推送（未登录/未同意/归属冲突时循环自然退出）
     BeatSync.init();
     BeatSync.scheduleNow();
     // 计时待补报队列：启动时补报一次（未登录/未同意/无待补报时循环自然退出）
@@ -536,6 +547,10 @@ struct Index {
               }
             }
             .tabBar(this.navTab('⏱️', '计时', 0))
+            .linearGradientBlur(80, {
+              fractionStops: [[0, 0.84], [1, 0.96]],
+              direction: GradientDirection.Bottom
+            })
             TabContent() {
               if (this.loadedTabs[1]) {
                 CalendarTab({
@@ -546,6 +561,10 @@ struct Index {
               }
             }
             .tabBar(this.navTab('📅', '日历', 1))
+            .linearGradientBlur(80, {
+              fractionStops: [[0, 0.84], [1, 0.96]],
+              direction: GradientDirection.Bottom
+            })
             TabContent() {
               if (this.loadedTabs[2]) {
                 StatsTab({
@@ -556,6 +575,10 @@ struct Index {
               }
             }
             .tabBar(this.navTab('📊', '统计', 2))
+            .linearGradientBlur(80, {
+              fractionStops: [[0, 0.84], [1, 0.96]],
+              direction: GradientDirection.Bottom
+            })
             TabContent() {
               if (this.loadedTabs[3]) {
                 ToolsTab({
@@ -566,6 +589,10 @@ struct Index {
               }
             }
             .tabBar(this.navTab('🧮', '工具', 3))
+            .linearGradientBlur(80, {
+              fractionStops: [[0, 0.84], [1, 0.96]],
+              direction: GradientDirection.Bottom
+            })
             TabContent() {
               if (this.loadedTabs[4]) {
                 MineTab({
@@ -576,6 +603,10 @@ struct Index {
               }
             }
             .tabBar(this.navTab('👤', '我的', 4))
+            .linearGradientBlur(80, {
+              fractionStops: [[0, 0.84], [1, 0.96]],
+              direction: GradientDirection.Bottom
+            })
           }
           .barPosition(BarPosition.End)
           .barMode(BarMode.Fixed)
@@ -585,7 +616,7 @@ struct Index {
           .barBackgroundColor(Color.Transparent)
           // 沉浸光感：悬浮胶囊页签栏 + 系统沉浸式材质（自适应深浅色与算力）
           .barFloatingStyle({
-            barBottomMargin: this.safeBottom + 10,
+            barBottomMargin: this.safeBottom + 28,
             barWidth: { mediumBarWidth: 560, largeBarWidth: 600 },
             systemMaterial: new uiMaterial.ImmersiveMaterial({
               style: uiMaterial.ImmersiveStyle.REGULAR,

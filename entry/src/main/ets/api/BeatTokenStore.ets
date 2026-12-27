@@ -6,6 +6,7 @@
 import { asset } from '@kit.AssetStoreKit';
 import { util } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { BeatStore } from '../data/BeatStore';
 
 const ALIAS_ACCESS: string = 'beat_access_token';
 const ALIAS_REFRESH: string = 'beat_refresh_token';
@@ -14,6 +15,8 @@ const ALIAS_DEVICE: string = 'beat_device_id';
 export class BeatTokenStore {
   private static encoder: util.TextEncoder = new util.TextEncoder();
   private static decoder: util.TextDecoder = util.TextDecoder.create('utf-8');
+  /** 进程内缓存的设备 ID，保证登录、同步 Pull 等请求使用同一 deviceId */
+  private static deviceIdCache: string = '';
 
   private static toBytes(s: string): Uint8Array {
     return BeatTokenStore.encoder.encodeInto(s);
@@ -80,14 +83,47 @@ export class BeatTokenStore {
     return BeatTokenStore.get(ALIAS_REFRESH);
   }
 
-  /** 设备唯一 ID：首次生成 UUID 后持久化 */
+  /**
+   * 设备唯一 ID：首次生成 UUID 后持久化。
+   * 以本地数据库 kv 为主存储（Asset Store 对非敏感设备 ID 的查询/持久化不稳定，
+   * 曾导致每次请求生成新 UUID，服务端 chkDevice 判定设备不属于当前用户返回 30001 无权限），
+   * 同时保留内存缓存与旧 Asset Store 兼容回退。
+   */
   static async getDeviceId(): Promise<string> {
+    if (BeatTokenStore.deviceIdCache.length > 0) {
+      return BeatTokenStore.deviceIdCache;
+    }
+    try {
+      const kvVal: string | null = await BeatStore.getInstance().kvTextGet('beat_device_id');
+      if (kvVal !== null && kvVal.length > 0) {
+        BeatTokenStore.deviceIdCache = kvVal;
+        return kvVal;
+      }
+    } catch (e) {
+      // 本地库尚未初始化时继续回退
+    }
     const existing: string = await BeatTokenStore.get(ALIAS_DEVICE);
     if (existing.length > 0) {
+      BeatTokenStore.deviceIdCache = existing;
+      try {
+        await BeatStore.getInstance().kvTextSet('beat_device_id', existing);
+      } catch (e) {
+        // 本地库未就绪，忽略
+      }
       return existing;
     }
     const id: string = util.generateRandomUUID();
-    await BeatTokenStore.upsert(ALIAS_DEVICE, id);
+    BeatTokenStore.deviceIdCache = id;
+    try {
+      await BeatStore.getInstance().kvTextSet('beat_device_id', id);
+    } catch (e) {
+      // 本地库未就绪时仍以进程缓存保证本次运行内一致
+    }
+    try {
+      await BeatTokenStore.upsert(ALIAS_DEVICE, id);
+    } catch (e) {
+      // Asset Store 写入失败不影响本地库持久化的设备 ID
+    }
     return id;
   }
 

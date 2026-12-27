@@ -120,10 +120,10 @@ export class BeatCityService {
   /** 单飞刷新的实际执行体（全程 try/catch，恒不拒绝） */
   private static async doRefreshIfStale(): Promise<void> {
     try {
-      if (BeatRequestGate.isBackgroundPaused()) {
+      const store: BeatStore = BeatStore.getInstance();
+      if (BeatRequestGate.isBackgroundPaused() || store.hasOwnerMismatch()) {
         return;
       }
-      const store: BeatStore = BeatStore.getInstance();
       if (!store.isLogged()) {
         return;
       }

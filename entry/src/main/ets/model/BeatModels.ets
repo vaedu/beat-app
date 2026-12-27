@@ -278,6 +278,7 @@ export class BeatSyncRetryOutcome {
 export class BeatSyncPullApply {
   applied: number = 0;
   skipped: number = 0;
+  failed: number = 0;
 }
 
 /**

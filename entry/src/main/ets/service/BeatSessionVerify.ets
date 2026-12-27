@@ -18,10 +18,10 @@ export class BeatSessionVerify {
    * 返回 true 表示会话已被他端结束（本地计时状态已统一清理）。
    */
   static async verifyEndedElsewhere(): Promise<boolean> {
-    if (BeatRequestGate.isBackgroundPaused()) {
+    const store: BeatStore = BeatStore.getInstance();
+    if (BeatRequestGate.isBackgroundPaused() || store.hasOwnerMismatch()) {
       return false;
     }
-    const store: BeatStore = BeatStore.getInstance();
     const st = await store.loadTimerState();
     if (st === null) {
       return false;
