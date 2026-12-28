@@ -236,7 +236,7 @@ export class BeatBackup {
 export class BeatAccount {
   userId: string = '';
   nickname: string = '';
-  avatar: string = '🙂';
+  avatar: string = 'smile';
   avatarUrl: string = '';
   createdAt: number = 0;
 }

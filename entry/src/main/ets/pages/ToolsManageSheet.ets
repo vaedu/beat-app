@@ -7,7 +7,7 @@ import { BeatTheme } from '../utils/BeatTheme';
 import { BeatToolItem, BeatToolCatalog } from './ToolCatalog';
 
 class BeatToolRow {
-  item: BeatToolItem = new BeatToolItem('', '', '', '');
+  item: BeatToolItem = new BeatToolItem('', '', '', $r('app.media.ic_emoji_money'));
   hidden: boolean = false;
 
   constructor(item: BeatToolItem, hidden: boolean) {
@@ -106,13 +106,16 @@ export struct ToolsManageSheet {
 
         ForEach(this.rows, (r: BeatToolRow) => {
           Row({ space: 12 }) {
-            Text(r.item.icon)
-              .fontSize(20)
-              .width(40)
-              .height(40)
-              .textAlign(TextAlign.Center)
-              .backgroundColor(r.hidden ? BeatTheme.BG : BeatTheme.PRIMARY_SOFT)
-              .borderRadius(20)
+            Row() {
+              Image(r.item.icon)
+                .width(20)
+                .height(20)
+            }
+            .width(40)
+            .height(40)
+            .justifyContent(FlexAlign.Center)
+            .backgroundColor(r.hidden ? BeatTheme.BG : BeatTheme.PRIMARY_SOFT)
+            .borderRadius(20)
             Column({ space: 2 }) {
               Text(r.item.name)
                 .fontSize(14)

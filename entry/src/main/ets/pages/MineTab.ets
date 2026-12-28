@@ -16,7 +16,7 @@ export struct MineTab {
 
   @State accountShow: boolean = false;
   @State logged: boolean = false;
-  @State avatarEmoji: string = '👤';
+  @State avatarEmoji: string = 'user';
   @State avatarUrl: string = '';
   @State nickname: string = '';
   @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
@@ -45,7 +45,7 @@ export struct MineTab {
       this.avatarUrl = acc.avatarUrl;
       this.nickname = acc.nickname;
     } else {
-      this.avatarEmoji = '👤';
+      this.avatarEmoji = 'user';
       this.avatarUrl = '';
       this.nickname = '';
     }
@@ -63,13 +63,18 @@ export struct MineTab {
           .autoResize(true)
           .alt($r('app.media.startIcon'))
       } else {
-        Text(this.avatarEmoji)
-          .fontSize(30)
-          .width(56)
-          .height(56)
-          .textAlign(TextAlign.Center)
-          .backgroundColor('rgba(255,255,255,0.28)')
-          .borderRadius(28)
+        Row() {
+          Image(this.avatarEmoji === 'user'
+            ? $r('app.media.ic_emoji_avatar_user')
+            : $r('app.media.ic_emoji_avatar_smile'))
+            .width(32)
+            .height(32)
+        }
+        .width(56)
+        .height(56)
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor('rgba(255,255,255,0.28)')
+        .borderRadius(28)
       }
       Column({ space: 4 }) {
         Text(this.logged ? this.nickname : '游客用户')

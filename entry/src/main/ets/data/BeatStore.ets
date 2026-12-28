@@ -3628,7 +3628,7 @@ export class BeatStore {
     const acc: BeatAccount = new BeatAccount();
     acc.userId = userId;
     acc.nickname = nickname;
-    acc.avatar = '🙂';
+    acc.avatar = 'smile';
     acc.avatarUrl = avatarUrl;
     acc.createdAt = createdAt > 0 ? createdAt : Date.now();
     this.account = acc;

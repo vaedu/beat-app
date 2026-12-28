@@ -51,6 +51,7 @@ export struct CloudDataDebugSheet {
 
   @State busy: boolean = false;
   @State resultText: string = '尚无查询结果。点击下方按钮执行查询。';
+  @State resultIcon: string = '';
   /** 通用分页参数 */
   @State pageStr: string = '1';
   @State sizeStr: string = '20';
@@ -136,7 +137,8 @@ export struct CloudDataDebugSheet {
     return f;
   }
 
-  private setResult(text: string): void {
+  private setResult(text: string, icon: string = ''): void {
+    this.resultIcon = icon;
     this.resultText = text;
   }
 
@@ -146,23 +148,23 @@ export struct CloudDataDebugSheet {
   private handleError(e: object): void {
     const err: BeatApiError = e as BeatApiError;
     if (err.code === 20009) {
-      this.setResult('⚠️ 20009：未同意云同步，请先开启云同步');
+      this.setResult('20009：未同意云同步，请先开启云同步', 'warn');
       this.handle20009();
       return;
     }
     if (err.code === 30002) {
       this.onToast('云端没有这条记录');
-      this.setResult('❌ 30002：云端没有这条记录（不存在或不属于当前用户）');
+      this.setResult('30002：云端没有这条记录（不存在或不属于当前用户）', 'error');
       return;
     }
     if (err.code === 10001) {
       this.onToast('参数不合法：' + err.msg);
-      this.setResult('❌ 10001：' + err.msg +
-        '\n（检查日期：dateFrom ≤ dateTo、范围不超过 366 天、格式 YYYY-MM-DD）');
+      this.setResult('10001：' + err.msg +
+        '\n（检查日期：dateFrom ≤ dateTo、范围不超过 366 天、格式 YYYY-MM-DD）', 'error');
       return;
     }
     this.onToast(BeatApiErrMsg.of(err));
-    this.setResult('❌ ' + BeatApiErrMsg.of(err) + '（code=' + err.code + '）');
+    this.setResult(BeatApiErrMsg.of(err) + '（code=' + err.code + '）', 'error');
   }
 
   /** 20009：先走云同步同意流程（独立同意弹窗，PRV-004），同意后重试最近一次查询 */
@@ -241,10 +243,10 @@ export struct CloudDataDebugSheet {
       const s = await BeatDataApi.getSettings();
       if (s === null) {
         this.onToast('云端无设置');
-        this.setResult('✅ 云端无设置（data=null，按“云端无设置”处理）');
+        this.setResult('云端无设置（data=null，按“云端无设置”处理）', 'ok');
         return;
       }
-      let txt: string = '✅ 云端设置：version=' + s.version + '，updatedAt=' + s.updatedAt;
+      let txt: string = '云端设置：version=' + s.version + '，updatedAt=' + s.updatedAt;
       txt += '\npayRule：payMode=' + s.payRule.payMode + '，baseRateCents=' +
         s.payRule.baseRateCents + '，overtimeThresholdMinutes=' + s.payRule.overtimeThresholdMinutes;
       txt += '\ncustomRates：' + (s.payRule.customRates === null
@@ -257,7 +259,7 @@ export struct CloudDataDebugSheet {
       txt += '\nonboarded=' + s.onboarded + '，toolsOrder ' + s.toolsOrder.length +
         ' 项，toolsHidden ' + s.toolsHidden.length + ' 项，fieldUpdatedAt ' +
         Object.keys(s.fieldUpdatedAt).length + ' 键';
-      this.setResult(txt);
+      this.setResult(txt, 'ok');
     } catch (e) {
       this.handleError(e);
     } finally {
@@ -286,7 +288,7 @@ export struct CloudDataDebugSheet {
       q.sortDir = this.sortDesc ? 'desc' : 'asc';
       const p: BeatDataPage<BeatSyncServerRecord> = await BeatDataApi.getWorkRecords(q);
       this.lastHasNext = p.hasNext;
-      let txt: string = '✅ 工时记录：共 ' + p.total + ' 条，本页 ' + p.items.length +
+      let txt: string = '工时记录：共 ' + p.total + ' 条，本页 ' + p.items.length +
         ' 条（page=' + p.page + '，size=' + p.size + '，hasNext=' + p.hasNext + '）';
       const max: number = p.items.length < 5 ? p.items.length : 5;
       for (let i: number = 0; i < max; i++) {
@@ -295,7 +297,7 @@ export struct CloudDataDebugSheet {
       if (p.items.length > 5) {
         txt += '\n… 其余 ' + (p.items.length - 5) + ' 条略';
       }
-      this.setResult(txt);
+      this.setResult(txt, 'ok');
     } catch (e) {
       this.handleError(e);
     } finally {
@@ -320,7 +322,7 @@ export struct CloudDataDebugSheet {
     this.lastQuery = 3;
     try {
       const r: BeatSyncServerRecord = await BeatDataApi.getWorkRecord(this.recordId.trim());
-      let txt: string = '✅ 工时记录 ' + r.id + (r.deleted ? '（已删除）' : '') + '：' +
+      let txt: string = '工时记录 ' + r.id + (r.deleted ? '（已删除）' : '') + '：' +
         r.workDate + ' ' + BeatFmt.fmtHours(r.durationMs) + ' ' + BeatFmt.money(r.totalEarnCents / 100);
       txt += '\nversion=' + r.version + '，updatedAt=' + r.updatedAt +
         '，source=' + r.source + '，tags=' + JSON.stringify(r.tags);
@@ -333,7 +335,7 @@ export struct CloudDataDebugSheet {
         txt += '\n  段' + seg.segmentNo + '：' + BeatFmt.fmtDuration(seg.durationMs) + ' ' +
           BeatFmt.money(seg.earnCents / 100);
       }
-      this.setResult(txt);
+      this.setResult(txt, 'ok');
     } catch (e) {
       this.handleError(e);
     } finally {
@@ -352,7 +354,7 @@ export struct CloudDataDebugSheet {
       const p: BeatDataPage<BeatSyncServerGoal> = await BeatDataApi.getGoals(
         this.toInt(this.pageStr, 1), this.toInt(this.sizeStr, 20), this.includeDeleted);
       this.lastHasNext = p.hasNext;
-      let txt: string = '✅ 存钱目标：共 ' + p.total + ' 条，本页 ' + p.items.length +
+      let txt: string = '存钱目标：共 ' + p.total + ' 条，本页 ' + p.items.length +
         ' 条（page=' + p.page + '，size=' + p.size + '，hasNext=' + p.hasNext + '）';
       const max: number = p.items.length < 5 ? p.items.length : 5;
       for (let i: number = 0; i < max; i++) {
@@ -362,7 +364,7 @@ export struct CloudDataDebugSheet {
           (g.achievedAt === null ? '，未达成' : '，已达成') +
           (g.targetDate === null ? '' : '，截止 ' + g.targetDate);
       }
-      this.setResult(txt);
+      this.setResult(txt, 'ok');
     } catch (e) {
       this.handleError(e);
     } finally {
@@ -380,7 +382,7 @@ export struct CloudDataDebugSheet {
     try {
       const list: BeatSyncServerSchedule[] = await BeatDataApi.getSchedules(
         this.dateFrom.trim(), this.dateTo.trim());
-      let txt: string = '✅ 排班：' + this.dateFrom.trim() + ' ~ ' + this.dateTo.trim() +
+      let txt: string = '排班：' + this.dateFrom.trim() + ' ~ ' + this.dateTo.trim() +
         ' 共 ' + list.length + ' 天';
       const max: number = list.length < 8 ? list.length : 8;
       for (let i: number = 0; i < max; i++) {
@@ -390,7 +392,7 @@ export struct CloudDataDebugSheet {
       if (list.length > 8) {
         txt += '\n… 其余 ' + (list.length - 8) + ' 天略';
       }
-      this.setResult(txt);
+      this.setResult(txt, 'ok');
     } catch (e) {
       this.handleError(e);
     } finally {
@@ -414,7 +416,7 @@ export struct CloudDataDebugSheet {
       q.received = this.receivedSel === 0 ? null : this.receivedSel === 1;
       const p: BeatDataPage<BeatSyncServerPayroll> = await BeatDataApi.getPayrolls(q);
       this.lastHasNext = p.hasNext;
-      let txt: string = '✅ 薪资台账：共 ' + p.total + ' 条，本页 ' + p.items.length +
+      let txt: string = '薪资台账：共 ' + p.total + ' 条，本页 ' + p.items.length +
         ' 条（page=' + p.page + '，size=' + p.size + '，hasNext=' + p.hasNext + '，排序 payMonth,' +
         (this.sortDesc ? 'desc' : 'asc') + '）';
       const max: number = p.items.length < 5 ? p.items.length : 5;
@@ -424,7 +426,7 @@ export struct CloudDataDebugSheet {
           BeatFmt.money(it.grossCents / 100) + ' / 实发 ' + BeatFmt.money(it.netCents / 100) +
           (it.received ? '，已到账' : '，未到账');
       }
-      this.setResult(txt);
+      this.setResult(txt, 'ok');
     } catch (e) {
       this.handleError(e);
     } finally {
@@ -444,7 +446,7 @@ export struct CloudDataDebugSheet {
         this.toInt(this.pageStr, 1), this.toInt(this.sizeStr, 20),
         this.readSel === 0 ? null : this.readSel === 1);
       this.lastHasNext = p.hasNext;
-      let txt: string = '✅ 通知：共 ' + p.total + ' 条，本页 ' + p.items.length +
+      let txt: string = '通知：共 ' + p.total + ' 条，本页 ' + p.items.length +
         ' 条（page=' + p.page + '，size=' + p.size + '，hasNext=' + p.hasNext + '）';
       const max: number = p.items.length < 5 ? p.items.length : 5;
       for (let i: number = 0; i < max; i++) {
@@ -452,7 +454,7 @@ export struct CloudDataDebugSheet {
         txt += '\n' + (i + 1) + '. ' + (it.deleted ? '（已删除）' : '') + '[' + it.type + '] ' +
           it.title + (it.read ? '（已读）' : '（未读）');
       }
-      this.setResult(txt);
+      this.setResult(txt, 'ok');
     } catch (e) {
       this.handleError(e);
     } finally {
@@ -772,11 +774,31 @@ export struct CloudDataDebugSheet {
       }
       .width('100%')
       Scroll() {
-        Text(this.resultText)
-          .fontSize(12)
-          .fontColor(BeatTheme.TEXT)
-          .lineHeight(19)
-          .width('100%')
+        Row({ space: 6 }) {
+          if (this.resultIcon === 'ok') {
+            Image($r('app.media.ic_emoji_success'))
+              .width(14)
+              .height(14)
+              .margin({ top: 2 })
+          } else if (this.resultIcon === 'error') {
+            Image($r('app.media.ic_emoji_error'))
+              .width(14)
+              .height(14)
+              .margin({ top: 2 })
+          } else if (this.resultIcon === 'warn') {
+            Image($r('app.media.ic_emoji_warn'))
+              .width(14)
+              .height(14)
+              .margin({ top: 2 })
+          }
+          Text(this.resultText)
+            .fontSize(12)
+            .fontColor(BeatTheme.TEXT)
+            .lineHeight(19)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Top)
       }
       .constraintSize({ maxHeight: 300 })
       .width('100%')

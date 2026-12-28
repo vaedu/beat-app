@@ -294,8 +294,9 @@ export struct WorkdaysTool {
               .fontSize(15)
               .fontColor(this.startDate.length > 0 ? BeatTheme.TEXT : BeatTheme.TEXT2)
             Blank()
-            Text('📅')
-              .fontSize(16)
+            Image($r('app.media.ic_emoji_calendar'))
+              .width(16)
+              .height(16)
           }
           .height(44)
           .width('100%')
@@ -318,8 +319,9 @@ export struct WorkdaysTool {
               .fontSize(15)
               .fontColor(this.endDate.length > 0 ? BeatTheme.TEXT : BeatTheme.TEXT2)
             Blank()
-            Text('📅')
-              .fontSize(16)
+            Image($r('app.media.ic_emoji_calendar'))
+              .width(16)
+              .height(16)
           }
           .height(44)
           .width('100%')

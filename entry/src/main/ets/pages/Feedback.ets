@@ -366,14 +366,16 @@ struct FeedbackPage {
   @Builder
   successView() {
     Column({ space: 12 }) {
-      Text('✓')
-        .fontSize(40)
-        .fontColor(BeatTheme.SUCCESS)
-        .width(72)
-        .height(72)
-        .textAlign(TextAlign.Center)
-        .backgroundColor(BeatTheme.PRIMARY_SOFT)
-        .borderRadius(36)
+      Row() {
+        Image($r('app.media.ic_emoji_check'))
+          .width(40)
+          .height(40)
+      }
+      .width(72)
+      .height(72)
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(BeatTheme.PRIMARY_SOFT)
+      .borderRadius(36)
       Text('反馈已提交')
         .fontSize(18)
         .fontWeight(FontWeight.Bold)

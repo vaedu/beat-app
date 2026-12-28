@@ -1233,13 +1233,16 @@ export struct TimerTab {
         .fontColor(BeatTheme.TEXT)
       if (this.laps.length === 0) {
         Column({ space: 8 }) {
-          Text('⏱️')
-            .fontSize(24)
-            .width(46)
-            .height(46)
-            .textAlign(TextAlign.Center)
-            .backgroundColor(BeatTheme.PRIMARY_SOFT)
-            .borderRadius(23)
+          Row() {
+            Image($r('app.media.ic_emoji_timer'))
+              .width(24)
+              .height(24)
+          }
+          .width(46)
+          .height(46)
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor(BeatTheme.PRIMARY_SOFT)
+          .borderRadius(23)
           Text('开始计时后，点击「分段」记录每一段')
             .fontSize(13)
             .fontColor(BeatTheme.TEXT)
@@ -1291,8 +1294,9 @@ export struct TimerTab {
   tipsCard() {
     Column({ space: 8 }) {
       Row({ space: 6 }) {
-        Text('💡')
-          .fontSize(14)
+        Image($r('app.media.ic_emoji_tip'))
+          .width(14)
+          .height(14)
         Text('计时小贴士')
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
