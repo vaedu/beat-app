@@ -327,13 +327,16 @@ export struct ToolsTab {
   toolCard(t: BeatToolItem) {
     Stack({ alignContent: Alignment.TopEnd }) {
       Column({ space: 8 }) {
-        Text(t.icon)
-          .fontSize(26)
-          .width(48)
-          .height(48)
-          .textAlign(TextAlign.Center)
-          .backgroundColor(BeatTheme.PRIMARY_SOFT)
-          .borderRadius(24)
+        Row() {
+          Image(t.icon)
+            .width(26)
+            .height(26)
+        }
+        .width(48)
+        .height(48)
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor(BeatTheme.PRIMARY_SOFT)
+        .borderRadius(24)
         Text(t.name)
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
@@ -570,8 +573,11 @@ export struct ToolsTab {
       Scroll() {
         if (this.visibleTools().length === 0) {
           Column({ space: 10 }) {
-            Text(this.editMode ? '🗑️' : '🔍')
-              .fontSize(34)
+            Image(this.editMode
+              ? $r('app.media.ic_emoji_trash')
+              : $r('app.media.ic_emoji_search'))
+              .width(34)
+              .height(34)
             Text(this.editMode ? '工具已全部删除，可在 我的 → 工具箱管理 恢复' : '未找到匹配的工具')
               .fontSize(13)
               .fontColor(BeatTheme.TEXT2)

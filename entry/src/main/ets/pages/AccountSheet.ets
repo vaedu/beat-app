@@ -144,7 +144,7 @@ export struct AccountSheet {
   @State logged: boolean = false;
   @State busy: boolean = false;
   @State accNickname: string = '';
-  @State accAvatar: string = '🙂';
+  @State accAvatar: string = 'smile';
   @State accAvatarUrl: string = '';
   @State accCreated: string = '';
   @State syncOn: boolean = false;
@@ -939,8 +939,11 @@ export struct AccountSheet {
         .alt($r('app.media.startIcon'))
         .margin({ top: 8 })
     } else {
-      Text(this.accAvatar)
-        .fontSize(56)
+      Image(this.accAvatar === 'user'
+        ? $r('app.media.ic_emoji_avatar_user')
+        : $r('app.media.ic_emoji_avatar_smile'))
+        .width(56)
+        .height(56)
         .margin({ top: 8 })
     }
   }
@@ -958,8 +961,9 @@ export struct AccountSheet {
   @Builder
   ownerMismatchPanel() {
     Column({ space: 14 }) {
-      Text('⚠️')
-        .fontSize(44)
+      Image($r('app.media.ic_emoji_warn'))
+        .width(44)
+        .height(44)
         .margin({ top: 8 })
       Text('本机数据归属不一致')
         .fontSize(20)
@@ -1028,8 +1032,9 @@ export struct AccountSheet {
           this.ownerMismatchPanel()
         } else if (!this.logged) {
           // ===== 未登录 =====
-          Text('💰')
-            .fontSize(44)
+          Image($r('app.media.ic_emoji_money'))
+            .width(44)
+            .height(44)
             .margin({ top: 8 })
           Text('登录 Beat计薪')
             .fontSize(20)

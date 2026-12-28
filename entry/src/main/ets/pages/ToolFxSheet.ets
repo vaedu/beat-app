@@ -111,19 +111,20 @@ export struct ExchangeTool {
           this.fromIdx = i;
         } })
         // 交换按钮：下移对齐两侧输入框（上方留出标签高度）
-        Text('⇄')
-          .fontSize(16)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(BeatTheme.PRIMARY)
-          .width(34)
-          .height(34)
-          .textAlign(TextAlign.Center)
-          .backgroundColor(BeatTheme.PRIMARY_SOFT)
-          .borderRadius(17)
-          .margin({ top: 26 })
-          .onClick(() => {
-            this.swap();
-          })
+        Row() {
+          Image($r('app.media.ic_emoji_swap'))
+            .width(18)
+            .height(18)
+        }
+        .width(34)
+        .height(34)
+        .justifyContent(FlexAlign.Center)
+        .backgroundColor(BeatTheme.PRIMARY_SOFT)
+        .borderRadius(17)
+        .margin({ top: 26 })
+        .onClick(() => {
+          this.swap();
+        })
         BeatCurrencyPicker({ label: '目标币种', currencies: this.currencies, selIdx: this.toIdx, onPick: (i: number): void => {
           this.toIdx = i;
         } })
@@ -251,8 +252,9 @@ export struct ExchangeTool {
   @Builder
   emptyState() {
     Column({ space: 8 }) {
-      Text('⏳')
-        .fontSize(30)
+      Image($r('app.media.ic_emoji_hourglass'))
+        .width(30)
+        .height(30)
       Text('汇率数据尚未就绪')
         .fontSize(14)
         .fontWeight(FontWeight.Medium)

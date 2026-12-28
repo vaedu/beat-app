@@ -305,13 +305,13 @@ struct Index {
 
   /** 底部胶囊导航项（作为 Tabs 原生页签，选中态由 tabIdx 驱动） */
   @Builder
-  navTab(icon: string, label: string, idx: number) {
+  navTab(icon: Resource, label: string, idx: number) {
     // 外层占满页签热区并垂直居中，内层固定高度避免高亮胶囊被页签栏顶部裁切
     Column() {
       Column({ space: 2 }) {
-        Text(icon)
-          .fontSize(20)
-          .lineHeight(22)
+        Image(icon)
+          .width(22)
+          .height(22)
         Text(label)
           .fontSize(11)
           .fontColor(this.tabIdx === idx ? BeatTheme.PRIMARY : BeatTheme.TEXT2)
@@ -333,8 +333,9 @@ struct Index {
   welcomeBuilder() {
     Column({ space: 16 }) {
       Blank()
-      Text('💰')
-        .fontSize(64)
+      Image($r('app.media.ic_emoji_money'))
+        .width(64)
+        .height(64)
       Text('bate计薪')
         .fontSize(30)
         .fontWeight(FontWeight.Bold)
@@ -406,8 +407,9 @@ struct Index {
 
       if (this.notifList.length === 0) {
         Column({ space: 8 }) {
-          Text('🔔')
-            .fontSize(36)
+          Image($r('app.media.ic_emoji_bell'))
+            .width(36)
+            .height(36)
           Text('暂无通知')
             .fontSize(13)
             .fontColor(BeatTheme.TEXT2)
@@ -527,8 +529,9 @@ struct Index {
         position: BadgePosition.RightTop,
         style: { badgeSize: 14, badgeColor: BeatTheme.RED, color: '#FFFFFF' }
       }) {
-        Text('🔔')
-          .fontSize(22)
+        Image($r('app.media.ic_emoji_bell'))
+          .width(22)
+          .height(22)
           .onClick(() => {
             this.onVersionChange();
             this.notifShow = true;
@@ -564,7 +567,7 @@ struct Index {
                 })
               }
             }
-            .tabBar(this.navTab('⏱️', '计时', 0))
+            .tabBar(this.navTab($r('app.media.ic_emoji_timer'), '计时', 0))
             .linearGradientBlur(80, {
               fractionStops: [[0, 0.84], [1, 0.96]],
               direction: GradientDirection.Bottom
@@ -578,7 +581,7 @@ struct Index {
                 })
               }
             }
-            .tabBar(this.navTab('📅', '日历', 1))
+            .tabBar(this.navTab($r('app.media.ic_emoji_calendar'), '日历', 1))
             .linearGradientBlur(80, {
               fractionStops: [[0, 0.84], [1, 0.96]],
               direction: GradientDirection.Bottom
@@ -592,7 +595,7 @@ struct Index {
                 })
               }
             }
-            .tabBar(this.navTab('📊', '统计', 2))
+            .tabBar(this.navTab($r('app.media.ic_emoji_chart'), '统计', 2))
             .linearGradientBlur(80, {
               fractionStops: [[0, 0.84], [1, 0.96]],
               direction: GradientDirection.Bottom
@@ -606,7 +609,7 @@ struct Index {
                 })
               }
             }
-            .tabBar(this.navTab('🧮', '工具', 3))
+            .tabBar(this.navTab($r('app.media.ic_emoji_calculator'), '工具', 3))
             .linearGradientBlur(80, {
               fractionStops: [[0, 0.84], [1, 0.96]],
               direction: GradientDirection.Bottom
@@ -620,7 +623,7 @@ struct Index {
                 })
               }
             }
-            .tabBar(this.navTab('👤', '我的', 4))
+            .tabBar(this.navTab($r('app.media.ic_emoji_avatar_user'), '我的', 4))
             .linearGradientBlur(80, {
               fractionStops: [[0, 0.84], [1, 0.96]],
               direction: GradientDirection.Bottom
@@ -676,8 +679,9 @@ struct Index {
       if (this.motivShow) {
         Column() {
           Column({ space: 14 }) {
-            Text('✨')
-              .fontSize(34)
+            Image($r('app.media.ic_emoji_sparkle'))
+              .width(34)
+              .height(34)
             Text(this.motivText)
               .fontSize(16)
               .fontWeight(FontWeight.Medium)

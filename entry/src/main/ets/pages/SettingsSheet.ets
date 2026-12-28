@@ -57,7 +57,7 @@ export struct SettingsSheet {
   @State sheetMode: string = 'tools';
   @State accLogged: boolean = false;
   @State accNickname: string = '未登录';
-  @State accEmoji: string = '👤';
+  @State accEmoji: string = 'user';
   @State accAvatarUrl: string = '';
   /** 通知授权状态与旧版本检测（TMR-023 提示） */
   @State notifEnabled: boolean = true;
@@ -102,7 +102,7 @@ export struct SettingsSheet {
       this.accNickname = acc.nickname;
       this.accAvatarUrl = acc.avatarUrl;
     } else {
-      this.accEmoji = '👤';
+      this.accEmoji = 'user';
       this.accNickname = '未登录';
       this.accAvatarUrl = '';
     }
@@ -459,8 +459,11 @@ export struct SettingsSheet {
         .autoResize(true)
         .alt($r('app.media.startIcon'))
     } else {
-      Text(this.accLogged ? this.accEmoji : '👤')
-        .fontSize(16)
+      Image(this.accLogged && this.accEmoji !== 'user'
+        ? $r('app.media.ic_emoji_avatar_smile')
+        : $r('app.media.ic_emoji_avatar_user'))
+        .width(20)
+        .height(20)
     }
   }
 

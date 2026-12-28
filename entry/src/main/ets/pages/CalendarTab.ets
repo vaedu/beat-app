@@ -792,9 +792,17 @@ export struct CalendarTab {
         .fontColor(rec.conflictOf.length > 0 ? BeatTheme.RED : BeatTheme.TEXT2)
 
       if (this.syncFailLine(rec.id).length > 0) {
-        Text('⚠ 云同步失败：' + this.syncFailLine(rec.id))
-          .fontSize(12)
-          .fontColor(BeatTheme.RED)
+        Row({ space: 4 }) {
+          Image($r('app.media.ic_emoji_warn'))
+            .width(12)
+            .height(12)
+          Text('云同步失败：' + this.syncFailLine(rec.id))
+            .fontSize(12)
+            .fontColor(BeatTheme.RED)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
 
       if (rec.tags.length > 0) {
@@ -1097,13 +1105,16 @@ export struct CalendarTab {
 
       if (this.selRecords.length === 0) {
         Column({ space: 8 }) {
-          Text('🗓️')
-            .fontSize(24)
-            .width(46)
-            .height(46)
-            .textAlign(TextAlign.Center)
-            .backgroundColor(BeatTheme.PRIMARY_SOFT)
-            .borderRadius(23)
+          Row() {
+            Image($r('app.media.ic_emoji_calendar_schedule'))
+              .width(24)
+              .height(24)
+          }
+          .width(46)
+          .height(46)
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor(BeatTheme.PRIMARY_SOFT)
+          .borderRadius(23)
           Text('这一天还没有工时记录')
             .fontSize(13)
             .fontColor(BeatTheme.TEXT)
@@ -1135,8 +1146,9 @@ export struct CalendarTab {
   tipsCard() {
     Column({ space: 8 }) {
       Row({ space: 6 }) {
-        Text('💡')
-          .fontSize(14)
+        Image($r('app.media.ic_emoji_tip'))
+          .width(14)
+          .height(14)
         Text('记录小贴士')
           .fontSize(13)
           .fontWeight(FontWeight.Medium)
