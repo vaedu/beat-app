@@ -215,8 +215,8 @@ export class BeatAuthApi {
     const createdAt: number = user !== null && user.createdAt !== undefined
       ? user.createdAt : Date.now();
     await BeatStore.getInstance().loginWithAccount(userId, nickname, avatarUrl, createdAt);
-    // 游客态首次登录（无历史同步队列）才自动绑定数据归属；存在未归属旧同步数据时由界面弹窗选择处理
-    if (userId.length > 0 && !(await BeatStore.getInstance().hasUnownedLegacySyncData())) {
+    // 游客态首次登录：本地未归属数据（含遗留队列/同步键）直接归纳到当前登录账号
+    if (userId.length > 0) {
       await BeatStore.getInstance().adoptUnownedLegacyData(userId);
     }
     // 登录响应携带云同步同意状态（API-SYNC-04），刷新本地缓存（无 policyVersion 时保留）

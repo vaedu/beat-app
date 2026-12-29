@@ -470,9 +470,7 @@ export struct AccountSheet {
     if (ownerId.length > 0) {
       return targetId !== ownerId;
     }
-    if (this.store.hasLocalData() && await this.store.hasUnownedLegacySyncData()) {
-      return true;
-    }
+    // 游客首次登录：本地数据尚无归属账号，直接归纳到本次登录账号，不弹归属冲突选择
     return false;
   }
 
