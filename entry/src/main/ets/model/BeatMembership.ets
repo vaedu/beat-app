@@ -52,10 +52,12 @@ export class BeatPlanItem {
   saleEndAt: number = 0;
   /** 后端服务端时间（毫秒），0 表示无后端基准 */
   serverTime: number = 0;
+  /** 商品类型：NON_RENEWING 非续期订阅 / NON_CONSUMABLE 非消耗型（用于映射华为 ProductType） */
+  kind: string = '';
 
   constructor(id: string, name: string, badge: string, desc: string, price: number, duration: string,
     isLifetime: boolean, priceText: string = '', priceDegraded: boolean = false,
-    saleEndAt: number = 0, serverTime: number = 0) {
+    saleEndAt: number = 0, serverTime: number = 0, kind: string = '') {
     this.id = id;
     this.name = name;
     this.badge = badge;
@@ -67,6 +69,7 @@ export class BeatPlanItem {
     this.priceDegraded = priceDegraded;
     this.saleEndAt = saleEndAt;
     this.serverTime = serverTime;
+    this.kind = kind;
   }
 }
 
@@ -93,4 +96,44 @@ export class BeatCheckInResult {
 export class BeatRedeemResult {
   ok: boolean = false;
   message: string = '';
+}
+
+/** 会员权益查询结果：归一化后端 {active, permanent, expiresAt} */
+export class BeatEntitlementResult {
+  /** 查询是否成功（失败时不展示未开通，由页面展示失败态） */
+  ok: boolean = false;
+  /** lifetime / subscriber / unsubscribed（失败时为空串） */
+  state: string = '';
+  active: boolean = false;
+  permanent: boolean = false;
+  /** 到期毫秒时间戳；0 表示无/非法（界面降级展示“有效期信息暂缺”） */
+  expiresAt: number = 0;
+  errCode: number = 0;
+  errMsg: string = '';
+
+  constructor(ok: boolean = false, state: string = '', active: boolean = false, permanent: boolean = false,
+    expiresAt: number = 0, errCode: number = 0, errMsg: string = '') {
+    this.ok = ok;
+    this.state = state;
+    this.active = active;
+    this.permanent = permanent;
+    this.expiresAt = expiresAt;
+    this.errCode = errCode;
+    this.errMsg = errMsg;
+  }
+}
+
+/** 购买流程结果：disabled / cancelled / failed / delivered / paid / refunded / confirm_failed */
+export class BeatPurchaseOutcome {
+  kind: string = '';
+  /** 面向用户的提示文本 */
+  message: string = '';
+  /** 凭证上报返回的会员状态（无则 null） */
+  membership: BeatEntitlementResult | null = null;
+
+  constructor(kind: string = '', message: string = '', membership: BeatEntitlementResult | null = null) {
+    this.kind = kind;
+    this.message = message;
+    this.membership = membership;
+  }
 }

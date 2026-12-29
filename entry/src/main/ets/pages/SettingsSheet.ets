@@ -13,8 +13,8 @@ import { BeatPayCalc } from '../service/BeatPayCalc';
 import { BeatReminder } from '../service/BeatReminder';
 import { BeatTheme } from '../utils/BeatTheme';
 import { BeatBreakpoint } from '../utils/BeatBreakpoint';
-import { BeatMembership } from '../service/BeatMembership';
-import { BeatMembershipData } from '../model/BeatMembership';
+import { BeatMembershipEntitlement } from '../service/BeatMembershipEntitlement';
+import { BeatEntitlementResult } from '../model/BeatMembership';
 import { BeatVibro } from '../utils/BeatVibro';
 import { BeatFmt } from '../utils/BeatFormat';
 import { ToolsManageSheet } from './ToolsManageSheet';
@@ -68,6 +68,10 @@ export struct SettingsSheet {
   @State oldDevice: boolean = false;
 
   @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
+  /** 会员状态刷新信号：会员页成功刷新后自动同步会员入口文案 */
+  @StorageLink('beatMembershipRev') @Watch('onMembershipRevChange') membershipRev: number = 0;
+  /** 「我的」页展示信号：切到我的 Tab 时自动刷新会员入口文案 */
+  @StorageLink('beatMineVisibleTick') @Watch('onMineVisibleTickChange') mineVisibleTick: number = 0;
   /** 深色生效值：翻转时通过 if/else 分支销毁重建，重新读取 BeatTheme 调色板 */
   @StorageLink('beatDark') darkTheme: boolean = false;
   /** 窗口宽度断点：折叠屏展开态（md/lg）内容限宽居中 */
@@ -78,8 +82,13 @@ export struct SettingsSheet {
   private store: BeatStore = BeatStore.getInstance();
   /** 设置页滚动控制器：深色翻转经 if/else 重建页面后恢复滚动位置，避免跳回顶端 */
   private themeScroller: Scroller = new Scroller();
+  /** 会员权益请求序号与发起时账号标识：防串号与重复请求 */
+  private entSeq: number = 0;
+  private entAccountKey: string = '';
+  private pageAlive: boolean = false;
 
   aboutToAppear(): void {
+    this.pageAlive = true;
     this.syncFromStore();
     this.syncAccount();
     this.syncMembership();
@@ -87,10 +96,39 @@ export struct SettingsSheet {
     this.refreshNotifState();
   }
 
-  /** 会员状态同步（「我的」页会员中心入口展示当前等级） */
+  aboutToDisappear(): void {
+    this.pageAlive = false;
+  }
+
+  /** 当前账号标识：游客为 guest，已登录为 u:<userId> */
+  private accountKey(): string {
+    if (!this.store.isLogged()) {
+      return 'guest';
+    }
+    const acc = this.store.account;
+    return 'u:' + (acc !== null ? acc.userId : '');
+  }
+
+  /**
+   * 会员入口文案同步：
+   * - 游客/未登录显示“未开通”；
+   * - 已登录查询中/失败显示中性文案“会员中心”；成功显示后端真实状态文案；
+   * - 按请求序号与账号标识校验，丢弃旧账号晚到响应。
+   */
   private async syncMembership(): Promise<void> {
-    const d: BeatMembershipData = await BeatMembership.load();
-    this.memberLabel = BeatMembership.tierLabel(d, this.store.isLogged());
+    const key: string = this.accountKey();
+    this.entAccountKey = key;
+    const seq: number = ++this.entSeq;
+    if (!this.store.isLogged()) {
+      this.memberLabel = '未开通';
+      return;
+    }
+    this.memberLabel = '会员中心';
+    const res: BeatEntitlementResult = await BeatMembershipEntitlement.fetch();
+    if (!this.pageAlive || seq !== this.entSeq || key !== this.accountKey()) {
+      return;
+    }
+    this.memberLabel = BeatMembershipEntitlement.entryLabel(res);
   }
 
   /** 通知授权状态刷新 + 旧版本设备识别（HarmonyOS 5.1.1(19) 及之前） */
@@ -102,7 +140,24 @@ export struct SettingsSheet {
   onVersionChange(): void {
     this.syncFromStore();
     this.syncAccount();
-    this.syncMembership();
+    // 仅账号标识变化（登录/退出/切换账号）时重新查询会员状态，避免本地保存触发重复请求
+    if (this.accountKey() !== this.entAccountKey) {
+      this.syncMembership();
+    }
+  }
+
+  /** 会员页刷新权益后自动同步入口文案 */
+  onMembershipRevChange(): void {
+    if (this.pageAlive) {
+      this.syncMembership();
+    }
+  }
+
+  /** 切换到「我的」页时自动刷新入口文案，避免停留旧状态 */
+  onMineVisibleTickChange(): void {
+    if (this.pageAlive) {
+      this.syncMembership();
+    }
   }
 
   /** 账号信息同步（头像/昵称随登录态刷新） */

@@ -35,6 +35,48 @@ class BeatMembershipEnvelope {
   data: ProductListData | null = null;
 }
 
+/** 会员权益状态 data（GET /api/v3/membership） */
+export class MembershipStatusData {
+  /** 当前是否享有高级权益 */
+  active: boolean = false;
+  /** 是否终身 */
+  permanent: boolean = false;
+  /** 到期毫秒时间戳；终身或从未开通为 null */
+  expiresAt: number | null = null;
+}
+
+/** 会员权益响应包装 */
+class MembershipEnvelope {
+  code: number = -1;
+  message: string = '';
+  data: MembershipStatusData | null = null;
+}
+
+/** 购买凭证上报结果 data（POST /api/v3/membership/purchase-confirmations） */
+export class PurchaseConfirmResult {
+  /** PAID / DELIVERED / REFUNDED */
+  orderStatus: string = '';
+  membership: MembershipStatusData = new MembershipStatusData();
+  /** 本单发放积分 */
+  pointsAwarded: number = 0;
+}
+
+/** 购买凭证上报响应包装 */
+class PurchaseConfirmEnvelope {
+  code: number = -1;
+  message: string = '';
+  data: PurchaseConfirmResult | null = null;
+}
+
+/** 购买凭证上报请求体 */
+class PurchaseConfirmBody {
+  jwsPurchaseOrder: string = '';
+
+  constructor(jwsPurchaseOrder: string) {
+    this.jwsPurchaseOrder = jwsPurchaseOrder;
+  }
+}
+
 export class BeatMembershipApi {
   /**
    * 拉取在售会员商品列表（免登录公开接口）：
@@ -50,6 +92,43 @@ export class BeatMembershipApi {
     }
     if (env.data === null || env.data === undefined) {
       throw new BeatApiError(-32, '商品列表数据为空', 200);
+    }
+    return env.data;
+  }
+
+  /**
+   * 拉取当前账号会员权益（需登录）：
+   * - GET /api/v3/membership（needAuth=true）；
+   * - code !== 0 或 data 为空抛 BeatApiError，由权益服务归一为失败结果。
+   */
+  static async fetchMembership(): Promise<MembershipStatusData> {
+    const text: string = await BeatHttp.send(http.RequestMethod.GET,
+      '/membership', null, true, null, '/api/v3');
+    const env: MembershipEnvelope = JSON.parse(text) as MembershipEnvelope;
+    if (env.code !== 0) {
+      throw new BeatApiError(env.code, env.message, 200);
+    }
+    if (env.data === null || env.data === undefined) {
+      throw new BeatApiError(-33, '会员状态数据为空', 200);
+    }
+    return env.data;
+  }
+
+  /**
+   * 上报购买凭证（需登录）：
+   * - POST /api/v3/membership/purchase-confirmations，请求体 { jwsPurchaseOrder }；
+   * - code !== 0 或 data 为空抛 BeatApiError（80001/80002 等由购买服务转 confirm_failed）。
+   */
+  static async confirmPurchase(jwsPurchaseOrder: string): Promise<PurchaseConfirmResult> {
+    const body: PurchaseConfirmBody = new PurchaseConfirmBody(jwsPurchaseOrder);
+    const text: string = await BeatHttp.send(http.RequestMethod.POST,
+      '/membership/purchase-confirmations', JSON.stringify(body), true, null, '/api/v3');
+    const env: PurchaseConfirmEnvelope = JSON.parse(text) as PurchaseConfirmEnvelope;
+    if (env.code !== 0) {
+      throw new BeatApiError(env.code, env.message, 200);
+    }
+    if (env.data === null || env.data === undefined) {
+      throw new BeatApiError(-34, '购买凭证上报结果为空', 200);
     }
     return env.data;
   }

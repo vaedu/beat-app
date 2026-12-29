@@ -26,9 +26,11 @@ class BeatProductMeta {
   priceText: string = '';
   duration: string = '';
   isLifetime: boolean = false;
+  /** 后端商品类型：NON_RENEWING / NON_CONSUMABLE */
+  kind: string = '';
 
   constructor(productId: string, name: string, badge: string, desc: string, price: number,
-    duration: string, isLifetime: boolean) {
+    duration: string, isLifetime: boolean, kind: string = '') {
     this.productId = productId;
     this.name = name;
     this.badge = badge;
@@ -37,17 +39,21 @@ class BeatProductMeta {
     this.priceText = '¥' + price.toString();
     this.duration = duration;
     this.isLifetime = isLifetime;
+    this.kind = kind;
   }
 }
 
 export class BeatMembershipProducts {
   /** 本地商品映射表：顺序不代表展示顺序，展示顺序以后端 sort 为准 */
   private static readonly METAS: BeatProductMeta[] = [
-    new BeatProductMeta('VIP_XF', '先锋终身版', '限时30天', '限时30天 · 一次买断永久有效', 48, '永久', true),
-    new BeatProductMeta('VIP_1Y', '年度版', '推荐', '折合 ¥2.5 / 月，全年记账无忧', 30, '1年', false),
-    new BeatProductMeta('VIP_1M', '月度版', '', '灵活体验完整高级版功能', 6, '1个月', false),
-    new BeatProductMeta('VIP_Per', '终身版', '', '一次购买，永久解锁所有高级功能', 68, '永久', true),
-    new BeatProductMeta('VIP_TEST', '测试版', '', '联调测试专用商品', 0.01, '1天', false)
+    new BeatProductMeta('VIP_XF', '先锋终身版', '限时30天', '限时30天 · 一次买断永久有效', 48, '永久', true,
+      'NON_CONSUMABLE'),
+    new BeatProductMeta('VIP_1Y', '年度版', '推荐', '折合 ¥2.5 / 月，全年记账无忧', 30, '1年', false,
+      'NON_RENEWING'),
+    new BeatProductMeta('VIP_1M', '月度版', '', '灵活体验完整高级版功能', 6, '1个月', false, 'NON_RENEWING'),
+    new BeatProductMeta('VIP_Per', '终身版', '', '一次购买，永久解锁所有高级功能', 68, '永久', true,
+      'NON_CONSUMABLE'),
+    new BeatProductMeta('VIP_TEST', '测试版', '', '联调测试专用商品', 0.01, '1天', false, 'NON_RENEWING')
   ];
 
   /** 按 productId 查找本地商品映射，未知商品返回 null */
@@ -73,7 +79,7 @@ export class BeatMembershipProducts {
         continue;
       }
       out.push(new BeatPlanItem(meta.productId, meta.name, meta.badge, meta.desc, meta.price,
-        meta.duration, meta.isLifetime, meta.priceText, false, 0, 0));
+        meta.duration, meta.isLifetime, meta.priceText, false, 0, 0, meta.kind));
     }
     return out;
   }
@@ -255,8 +261,9 @@ export class BeatMembershipProducts {
             item.productId, meta.priceText);
         }
         const saleEndAt: number = typeof item.endAt === 'number' ? item.endAt : 0;
+        const kind: string = item.kind.length > 0 ? item.kind : meta.kind;
         plans.push(new BeatPlanItem(item.productId, meta.name, meta.badge, meta.desc, meta.price,
-          meta.duration, meta.isLifetime, priceText, degraded, saleEndAt, serverTime));
+          meta.duration, meta.isLifetime, priceText, degraded, saleEndAt, serverTime, kind));
       }
       if (plans.length === 0) {
         hilog.warn(DOMAIN, TAG, '编排后无有效套餐，回退本地套餐');

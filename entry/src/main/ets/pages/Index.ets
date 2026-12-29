@@ -23,6 +23,7 @@ import { BeatMigration } from '../service/BeatMigration';
 import { BeatPomo } from '../service/BeatPomo';
 import { BeatPomoRing } from '../service/BeatPomoRing';
 import { BeatFxService } from '../service/BeatFxService';
+import { BeatMembershipEntitlement } from '../service/BeatMembershipEntitlement';
 import { BeatCityService } from '../service/BeatCityService';
 import { BeatHolidayService } from '../service/BeatHolidayService';
 import { TimerTab } from './TimerTab';
@@ -687,6 +688,10 @@ struct Index {
           .onChange((index: number) => {
             this.tabIdx = index;
             this.loadedTabs[index] = true;
+            // 切换到「我的」页：通知会员中心入口刷新会员状态
+            if (index === 4) {
+              BeatMembershipEntitlement.notifyMineVisible();
+            }
           })
         } else {
           Column() {

@@ -11,10 +11,13 @@ import { BeatTheme } from '../utils/BeatTheme';
 import { BeatBreakpoint } from '../utils/BeatBreakpoint';
 import { BeatMembership } from '../service/BeatMembership';
 import { BeatMembershipProducts } from '../service/BeatMembershipProducts';
+import { BeatMembershipEntitlement } from '../service/BeatMembershipEntitlement';
+import { BeatMembershipPurchase } from '../service/BeatMembershipPurchase';
 import { BeatAccountGuard } from '../service/BeatAccountGuard';
 import { AccountSheet } from './AccountSheet';
 import {
-  BeatMembershipData, BeatPointsEntry, BeatPlanItem, BeatCheckInResult, BeatRedeemResult, BeatPlansResult
+  BeatMembershipData, BeatPointsEntry, BeatPlanItem, BeatCheckInResult, BeatRedeemResult, BeatPlansResult,
+  BeatEntitlementResult, BeatPurchaseOutcome
 } from '../model/BeatMembership';
 
 const BEAT_PRIMARY: string = '#3B55E6';
@@ -29,8 +32,11 @@ struct MembershipPage {
   @State nickname: string = '';
   @State avatarUrl: string = '';
   @State avatarEmoji: string = 'user';
-  @State tier: string = 'none';
-  @State expireAt: number = 0;
+  /** 会员权益查询态：guest / loading / failed / ok */
+  @State entState: string = 'guest';
+  @State entPermanent: boolean = false;
+  @State entActive: boolean = false;
+  @State entExpiresAt: number = 0;
   @State purchaseState: string = '';
   @State availablePoints: number = 0;
   @State frozenPoints: number = 0;
@@ -58,12 +64,16 @@ struct MembershipPage {
   private data: BeatMembershipData = new BeatMembershipData();
   private plansTimer: number = -1;
   private plansAlive: boolean = false;
+  /** 会员权益请求序号与发起时账号标识：防旧账号晚到响应串号 */
+  private entSeq: number = 0;
+  private entAccountKey: string = '';
 
   aboutToAppear(): void {
     this.plansAlive = true;
     this.syncAccount();
     this.refreshData();
     this.loadPlans();
+    this.refreshEntitlement();
   }
 
   aboutToDisappear(): void {
@@ -81,6 +91,10 @@ struct MembershipPage {
   onVersionChange(): void {
     this.syncAccount();
     this.refreshData();
+    // 仅账号标识变化（登录/退出/切换账号）时重新查询权益，避免本地保存触发重复请求
+    if (this.accountKey() !== this.entAccountKey) {
+      this.refreshEntitlement();
+    }
   }
 
   private syncAccount(): void {
@@ -89,6 +103,56 @@ struct MembershipPage {
     this.nickname = acc !== null ? acc.nickname : '';
     this.avatarUrl = acc !== null ? acc.avatarUrl : '';
     this.avatarEmoji = acc !== null ? acc.avatar : 'user';
+  }
+
+  /** 当前账号标识：游客为 guest，已登录为 u:<userId>（用于权益请求防串号/去重） */
+  private accountKey(): string {
+    if (!this.store.isLogged()) {
+      return 'guest';
+    }
+    const acc = this.store.account;
+    return 'u:' + (acc !== null ? acc.userId : '');
+  }
+
+  /**
+   * 刷新会员权益：
+   * - 游客不请求接口，置 guest；
+   * - 已登录先置 loading，再调用权益服务；响应返回校验请求序号、账号标识与页面存活，丢弃过期/旧账号结果；
+   * - 成功置 ok 并写入权益字段；失败置 failed（不误判未开通、不沿用本地模拟）。
+   */
+  private async refreshEntitlement(): Promise<void> {
+    const key: string = this.accountKey();
+    if (key !== this.entAccountKey) {
+      // 账号变化（登录/退出/切换）时清空旧账号的页面内购买态
+      this.purchaseState = '';
+    }
+    this.entAccountKey = key;
+    const seq: number = ++this.entSeq;
+    if (!this.store.isLogged()) {
+      this.entState = 'guest';
+      this.entPermanent = false;
+      this.entActive = false;
+      this.entExpiresAt = 0;
+      return;
+    }
+    this.entState = 'loading';
+    const res: BeatEntitlementResult = await BeatMembershipEntitlement.fetch();
+    if (seq !== this.entSeq || key !== this.accountKey() || !this.plansAlive) {
+      return;
+    }
+    if (res.ok) {
+      this.entState = 'ok';
+      this.entPermanent = res.permanent;
+      this.entActive = res.active;
+      this.entExpiresAt = res.expiresAt;
+      // 会员状态已刷新：通知「我的」页会员中心入口同步最新状态
+      BeatMembershipEntitlement.notifyChanged();
+    } else {
+      this.entState = 'failed';
+      this.entPermanent = false;
+      this.entActive = false;
+      this.entExpiresAt = 0;
+    }
   }
 
   /** 状态卡头像兜底图标：游客用人物图标；已登录无头像 URL 时沿用账号头像表情 */
@@ -118,6 +182,9 @@ struct MembershipPage {
       onStateChanged: () => {
         this.syncAccount();
         this.refreshData();
+        if (this.accountKey() !== this.entAccountKey) {
+          this.refreshEntitlement();
+        }
       },
       onClose: () => {
         this.accountShow = false;
@@ -133,9 +200,6 @@ struct MembershipPage {
 
   private applyData(d: BeatMembershipData): void {
     this.data = d;
-    this.tier = d.tier;
-    this.expireAt = d.expireAt;
-    this.purchaseState = d.purchaseState;
     this.availablePoints = d.availablePoints;
     this.frozenPoints = d.frozenPoints;
     this.streakDays = d.streakDays;
@@ -194,17 +258,25 @@ struct MembershipPage {
     if (!this.logged) {
       return 'guest';
     }
-    if (BeatMembership.isLifetimeTier(this.tier)) {
-      return 'lifetime';
-    }
     if (this.purchaseState === 'processing') {
       return 'processing';
     }
-    if (this.purchaseState === 'failed') {
-      return 'failed';
+    if (this.entState === 'guest' || this.entState === 'loading') {
+      return 'loading';
     }
-    if (BeatMembership.isVipActive(this.data)) {
-      return 'subscriber';
+    if (this.entState === 'failed') {
+      return 'entFailed';
+    }
+    if (this.entState === 'ok') {
+      if (this.entPermanent) {
+        return 'lifetime';
+      }
+      if (this.entActive) {
+        return 'subscriber';
+      }
+      if (this.purchaseState === 'failed') {
+        return 'failed';
+      }
     }
     return 'unsubscribed';
   }
@@ -234,17 +306,17 @@ struct MembershipPage {
     if (st === 'guest') {
       return '未登录';
     }
-    if (st === 'subscriber') {
-      if (this.tier === 'monthly') {
-        return '月度会员';
-      }
-      if (this.tier === 'annual') {
-        return '年度会员';
-      }
-      return '年度会员';
+    if (st === 'loading') {
+      return '加载中';
+    }
+    if (st === 'entFailed') {
+      return '未获取';
     }
     if (st === 'lifetime') {
       return '终身会员';
+    }
+    if (st === 'subscriber') {
+      return '高级会员';
     }
     if (st === 'processing') {
       return '支付处理中';
@@ -252,13 +324,32 @@ struct MembershipPage {
     return '未开通';
   }
 
+  /** 到期日期文案：expiresAt 非法/缺失时降级为“有效期信息暂缺” */
+  private expiryDateText(): string {
+    const ts: number = this.entExpiresAt;
+    if (ts <= 0) {
+      return '有效期信息暂缺';
+    }
+    const d: Date = new Date(ts);
+    if (isNaN(d.getTime())) {
+      return '有效期信息暂缺';
+    }
+    return BeatMembership.ymdOf(ts);
+  }
+
   private expiryText(): string {
     const st: string = this.currentState();
     if (st === 'guest') {
       return '可先浏览权益与价格，登录后开通绑定账号';
     }
+    if (st === 'loading') {
+      return '正在查询会员状态…';
+    }
+    if (st === 'entFailed') {
+      return '会员状态获取失败，请重试';
+    }
     if (st === 'subscriber') {
-      return '有效期至 ' + BeatMembership.ymdOf(this.expireAt);
+      return '有效期至 ' + this.expiryDateText();
     }
     if (st === 'lifetime') {
       return '已拥有终身权益 · 永久有效';
@@ -425,10 +516,9 @@ struct MembershipPage {
     return this.currentState() === 'failed';
   }
 
-  private async dismissFailedBanner(): Promise<void> {
-    this.data.purchaseState = '';
+  private dismissFailedBanner(): void {
+    // 购买态仅由页面内流程驱动，不再读写本地会员数据
     this.purchaseState = '';
-    await BeatMembership.save(this.data);
   }
 
   // ==================== 操作 ====================
@@ -490,21 +580,80 @@ struct MembershipPage {
     return this.remind1;
   }
 
-  private onPrimaryCta(): void {
+  /**
+   * 购买主按钮：
+   * 游客 → 打开账号登录引导（不触发支付）；
+   * processing → 忽略（防重复）；套餐空 → 提示；
+   * 开关关闭 → 仅提示暂未开放，不调用任何 IAP 接口；
+   * 开关开启 → 置 processing、调用购买服务、按结果提示并刷新权益；异步结果校验页面存活。
+   */
+  private async onPrimaryCta(): Promise<void> {
     const st: string = this.currentState();
     if (st === 'guest') {
       this.openAccount();
       return;
     }
-    if (st === 'processing') {
+    if (st === 'processing' || this.purchaseState === 'processing') {
       return;
     }
     if (this.plans.length === 0) {
       this.toast(this.plansLoading ? '套餐加载中，请稍候' : '暂无可用套餐');
       return;
     }
-    const p: BeatPlanItem = this.selectedPlan();
-    this.toast('正在发起 ' + p.name + ' (' + p.priceText + ') 支付');
+    if (!BeatMembershipPurchase.isLaunchEnabled()) {
+      this.toast('支付功能暂未开放，敬请期待');
+      return;
+    }
+    const hostCtx: common.UIAbilityContext =
+      this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const plan: BeatPlanItem = this.selectedPlan();
+    const acc = this.store.account;
+    const userId: string = acc !== null ? acc.userId : '';
+    this.purchaseState = 'processing';
+    const outcome: BeatPurchaseOutcome = await BeatMembershipPurchase.purchase(hostCtx, plan, userId);
+    if (!this.plansAlive) {
+      return;
+    }
+    this.applyPurchaseOutcome(outcome);
+  }
+
+  private applyPurchaseOutcome(outcome: BeatPurchaseOutcome): void {
+    if (outcome.kind === 'cancelled') {
+      // 用户取消支付：不改变会员状态、不提示失败，恢复原展示态
+      this.purchaseState = '';
+      return;
+    }
+    if (outcome.kind === 'disabled') {
+      this.purchaseState = '';
+      this.toast(outcome.message.length > 0 ? outcome.message : '支付功能暂未开放，敬请期待');
+      return;
+    }
+    if (outcome.kind === 'delivered') {
+      this.purchaseState = '';
+      this.toast(outcome.message.length > 0 ? outcome.message : '会员已开通，权益已更新');
+      this.refreshEntitlement();
+      return;
+    }
+    if (outcome.kind === 'paid') {
+      this.purchaseState = '';
+      this.toast(outcome.message.length > 0 ? outcome.message : '订单处理中，请稍后查看会员状态');
+      this.refreshEntitlement();
+      return;
+    }
+    if (outcome.kind === 'refunded') {
+      this.purchaseState = '';
+      this.toast(outcome.message.length > 0 ? outcome.message : '订单已退款');
+      this.refreshEntitlement();
+      return;
+    }
+    if (outcome.kind === 'confirm_failed') {
+      this.purchaseState = '';
+      this.toast(outcome.message.length > 0 ? outcome.message : '支付已完成，会员状态确认中，请稍后查看会员状态');
+      return;
+    }
+    // failed 或其他未知结果
+    this.purchaseState = 'failed';
+    this.toast(outcome.message.length > 0 ? outcome.message : '支付未完成，请稍后重试');
   }
 
   private streakPercentText(): string {
@@ -676,6 +825,19 @@ struct MembershipPage {
             .fontColor('rgba(255,255,255,0.92)')
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
+          if (this.currentState() === 'entFailed') {
+            Text('重试')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.primary())
+              .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+              .borderRadius(12)
+              .backgroundColor('#FFFFFF')
+              .margin({ top: 4 })
+              .onClick(() => {
+                this.refreshEntitlement();
+              })
+          }
         }
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
