@@ -13,6 +13,8 @@ import { BeatPayCalc } from '../service/BeatPayCalc';
 import { BeatReminder } from '../service/BeatReminder';
 import { BeatTheme } from '../utils/BeatTheme';
 import { BeatBreakpoint } from '../utils/BeatBreakpoint';
+import { BeatMembership } from '../service/BeatMembership';
+import { BeatMembershipData } from '../model/BeatMembership';
 import { BeatVibro } from '../utils/BeatVibro';
 import { BeatFmt } from '../utils/BeatFormat';
 import { ToolsManageSheet } from './ToolsManageSheet';
@@ -59,6 +61,8 @@ export struct SettingsSheet {
   @State accNickname: string = '未登录';
   @State accEmoji: string = 'user';
   @State accAvatarUrl: string = '';
+  /** 会员中心入口状态文案 */
+  @State memberLabel: string = '未开通';
   /** 通知授权状态与旧版本检测（TMR-023 提示） */
   @State notifEnabled: boolean = true;
   @State oldDevice: boolean = false;
@@ -78,8 +82,15 @@ export struct SettingsSheet {
   aboutToAppear(): void {
     this.syncFromStore();
     this.syncAccount();
+    this.syncMembership();
     this.tryGstTip();
     this.refreshNotifState();
+  }
+
+  /** 会员状态同步（「我的」页会员中心入口展示当前等级） */
+  private async syncMembership(): Promise<void> {
+    const d: BeatMembershipData = await BeatMembership.load();
+    this.memberLabel = BeatMembership.tierLabel(d, this.store.isLogged());
   }
 
   /** 通知授权状态刷新 + 旧版本设备识别（HarmonyOS 5.1.1(19) 及之前） */
@@ -91,6 +102,7 @@ export struct SettingsSheet {
   onVersionChange(): void {
     this.syncFromStore();
     this.syncAccount();
+    this.syncMembership();
   }
 
   /** 账号信息同步（头像/昵称随登录态刷新） */
@@ -492,30 +504,43 @@ export struct SettingsSheet {
       Row() {
         Column({ space: 12 }) {
         this.headerBuilder()
-        // 账号与同步
-        Column({ space: 6 }) {
-          this.sectionTitle('账号与同步')
-          Row({ space: 8 }) {
-            this.accountAvatarView()
-            Text(this.accLogged ? this.accNickname : '未登录')
+        // 会员中心
+        Column({ space: 10 }) {
+          this.sectionTitle('会员中心')
+          Row({ space: 10 }) {
+            Row() {
+              Image($r('app.media.ic_mem_medal_blue'))
+                .width(18)
+                .height(18)
+            }
+            .width(32)
+            .height(32)
+            .borderRadius(16)
+            .backgroundColor(BeatTheme.PRIMARY_SOFT)
+            .justifyContent(FlexAlign.Center)
+            Text(this.memberLabel)
               .fontSize(14)
+              .fontWeight(FontWeight.Medium)
               .fontColor(BeatTheme.TEXT)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
-            Text(this.accLogged ? '已登录 · 管理' : '登录')
+            Text('进入')
               .fontSize(13)
-              .fontColor(this.accLogged ? BeatTheme.TEXT2 : BeatTheme.PRIMARY)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(BeatTheme.PRIMARY)
+            Text('>')
+              .fontSize(14)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(BeatTheme.PRIMARY)
           }
           .width('100%')
-          .height(44)
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          .backgroundColor(BeatTheme.BG)
+          .borderRadius(14)
           .onClick(() => {
-            this.onOpenAccount();
+            router.pushUrl({ url: 'pages/Membership' });
           })
-          Text(this.accLogged ?
-            '云备份与多设备同步已开放，点击上方管理账号开启' :
-            '登录华为账号后即可开启云备份与多设备同步')
-            .fontSize(11)
+          Text('开通高级版，解锁补贴自动计算、工资条识别等功能')
+            .fontSize(12)
             .fontColor(BeatTheme.TEXT2)
             .width('100%')
         }

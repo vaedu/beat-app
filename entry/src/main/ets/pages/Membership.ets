@@ -1,0 +1,1488 @@
+﻿/**
+ * 会员中心页（由「我的-会员中心」进入）：
+ * 会员状态卡、套餐选择（先锋终身/年度/月度/终身）、免费版 vs 高级版权益对比、
+ * 积分与每日签到（连续签到进度、里程碑、积分兑换会员时长）、到期提醒、购买须知、
+ * 底部固定开通按钮与积分明细弹层；支持状态预览切换各交互态
+ */
+import { router } from '@kit.ArkUI';
+import { common } from '@kit.AbilityKit';
+import { BeatStore } from '../data/BeatStore';
+import { BeatTheme } from '../utils/BeatTheme';
+import { BeatBreakpoint } from '../utils/BeatBreakpoint';
+import { BeatMembership } from '../service/BeatMembership';
+import { BeatMembershipProducts } from '../service/BeatMembershipProducts';
+import { BeatAccountGuard } from '../service/BeatAccountGuard';
+import { AccountSheet } from './AccountSheet';
+import {
+  BeatMembershipData, BeatPointsEntry, BeatPlanItem, BeatCheckInResult, BeatRedeemResult, BeatPlansResult
+} from '../model/BeatMembership';
+
+const BEAT_PRIMARY: string = '#3B55E6';
+const BEAT_GRAD_START: string = '#4A5CE8';
+const BEAT_GRAD_MID: string = '#5B50E6';
+const BEAT_GRAD_END: string = '#6D46E2';
+
+@Entry
+@Component
+struct MembershipPage {
+  @State logged: boolean = false;
+  @State nickname: string = '';
+  @State avatarUrl: string = '';
+  @State avatarEmoji: string = 'user';
+  @State tier: string = 'none';
+  @State expireAt: number = 0;
+  @State purchaseState: string = '';
+  @State availablePoints: number = 0;
+  @State frozenPoints: number = 0;
+  @State streakDays: number = 0;
+  @State checkedIn: boolean = false;
+  @State history: BeatPointsEntry[] = [];
+  @State remind7: boolean = true;
+  @State remind3: boolean = true;
+  @State remind1: boolean = true;
+  @State selectedPlanId: string = 'VIP_1Y';
+  @State plans: BeatPlanItem[] = [];
+  @State plansLoading: boolean = true;
+  @State plansLoadedAt: number = 0;
+  @State nowTick: number = 0;
+  @State priceDegraded: boolean = false;
+  @State pointsShow: boolean = false;
+  @State accountShow: boolean = false;
+  @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
+  @StorageLink('beatDark') darkTheme: boolean = false;
+  @StorageLink('beatSafeTop') safeTop: number = 0;
+  @StorageLink('beatSafeBottom') safeBottom: number = 0;
+  @StorageLink('beatBp') beatBp: number = 0;
+
+  private store: BeatStore = BeatStore.getInstance();
+  private data: BeatMembershipData = new BeatMembershipData();
+  private plansTimer: number = -1;
+  private plansAlive: boolean = false;
+
+  aboutToAppear(): void {
+    this.plansAlive = true;
+    this.syncAccount();
+    this.refreshData();
+    this.loadPlans();
+  }
+
+  aboutToDisappear(): void {
+    this.plansAlive = false;
+    this.stopPlansTimer();
+  }
+
+  private stopPlansTimer(): void {
+    if (this.plansTimer >= 0) {
+      clearInterval(this.plansTimer);
+      this.plansTimer = -1;
+    }
+  }
+
+  onVersionChange(): void {
+    this.syncAccount();
+    this.refreshData();
+  }
+
+  private syncAccount(): void {
+    this.logged = this.store.isLogged();
+    const acc = this.store.account;
+    this.nickname = acc !== null ? acc.nickname : '';
+    this.avatarUrl = acc !== null ? acc.avatarUrl : '';
+    this.avatarEmoji = acc !== null ? acc.avatar : 'user';
+  }
+
+  /** 状态卡头像兜底图标：游客用人物图标；已登录无头像 URL 时沿用账号头像表情 */
+  private statusAvatarIcon(): Resource {
+    if (!this.logged) {
+      return $r('app.media.ic_mem_person_white');
+    }
+    return this.avatarEmoji === 'user'
+      ? $r('app.media.ic_emoji_avatar_user')
+      : $r('app.media.ic_emoji_avatar_smile');
+  }
+
+  /** 打开账号管理半模态：游客点击开通时引导登录，登录成功后留在会员页继续购买 */
+  private openAccount(): void {
+    if (!this.accountShow) {
+      BeatAccountGuard.pause();
+    }
+    this.accountShow = true;
+  }
+
+  @Builder
+  accountBuilder() {
+    AccountSheet({
+      onToast: (msg: string) => {
+        this.toast(msg);
+      },
+      onStateChanged: () => {
+        this.syncAccount();
+        this.refreshData();
+      },
+      onClose: () => {
+        this.accountShow = false;
+        BeatAccountGuard.resume();
+      }
+    })
+  }
+
+  private async refreshData(): Promise<void> {
+    const d: BeatMembershipData = await BeatMembership.load();
+    this.applyData(d);
+  }
+
+  private applyData(d: BeatMembershipData): void {
+    this.data = d;
+    this.tier = d.tier;
+    this.expireAt = d.expireAt;
+    this.purchaseState = d.purchaseState;
+    this.availablePoints = d.availablePoints;
+    this.frozenPoints = d.frozenPoints;
+    this.streakDays = d.streakDays;
+    this.checkedIn = BeatMembership.checkedInToday(d);
+    this.history = d.history;
+    this.remind7 = d.remind7;
+    this.remind3 = d.remind3;
+    this.remind1 = d.remind1;
+  }
+
+  // ==================== 配色 ====================
+
+  private primary(): string {
+    return BEAT_PRIMARY;
+  }
+
+  private wellBg(): string {
+    return BeatTheme.isDark() ? '#262A33' : '#F1F3F9';
+  }
+
+  private primarySoft(): string {
+    return BeatTheme.isDark() ? 'rgba(59,85,230,0.24)' : '#ECEFFE';
+  }
+
+  private primarySoft60(): string {
+    return BeatTheme.isDark() ? 'rgba(59,85,230,0.34)' : 'rgba(236,239,254,0.6)';
+  }
+
+  private primarySoft25(): string {
+    return BeatTheme.isDark() ? 'rgba(59,85,230,0.14)' : 'rgba(236,239,254,0.25)';
+  }
+
+  private amberColor(): string {
+    return BeatTheme.isDark() ? '#F5B74F' : '#9A4D00';
+  }
+
+  private amberSoft(): string {
+    return BeatTheme.isDark() ? 'rgba(154,77,0,0.28)' : '#FEF3C7';
+  }
+
+  private dangerColor(): string {
+    return BeatTheme.isDark() ? '#F87171' : '#C82828';
+  }
+
+  private dangerSoft(): string {
+    return BeatTheme.isDark() ? 'rgba(200,40,40,0.22)' : '#FEE2E2';
+  }
+
+  private dividerColor(): string {
+    return BeatTheme.isDark() ? '#2C3039' : '#F0F1F5';
+  }
+
+  // ==================== 状态 ====================
+
+  private currentState(): string {
+    if (!this.logged) {
+      return 'guest';
+    }
+    if (BeatMembership.isLifetimeTier(this.tier)) {
+      return 'lifetime';
+    }
+    if (this.purchaseState === 'processing') {
+      return 'processing';
+    }
+    if (this.purchaseState === 'failed') {
+      return 'failed';
+    }
+    if (BeatMembership.isVipActive(this.data)) {
+      return 'subscriber';
+    }
+    return 'unsubscribed';
+  }
+
+  private isLifetimeState(): boolean {
+    return this.currentState() === 'lifetime';
+  }
+
+  private isMemberState(): boolean {
+    const st: string = this.currentState();
+    return st === 'subscriber' || st === 'lifetime';
+  }
+
+  private statusNickname(): string {
+    const st: string = this.currentState();
+    if (st === 'guest') {
+      return '游客';
+    }
+    if (this.logged && this.nickname.length > 0) {
+      return this.nickname;
+    }
+    return 'Beat 用户';
+  }
+
+  private statusBadge(): string {
+    const st: string = this.currentState();
+    if (st === 'guest') {
+      return '未登录';
+    }
+    if (st === 'subscriber') {
+      if (this.tier === 'monthly') {
+        return '月度会员';
+      }
+      if (this.tier === 'annual') {
+        return '年度会员';
+      }
+      return '年度会员';
+    }
+    if (st === 'lifetime') {
+      return '终身会员';
+    }
+    if (st === 'processing') {
+      return '支付处理中';
+    }
+    return '未开通';
+  }
+
+  private expiryText(): string {
+    const st: string = this.currentState();
+    if (st === 'guest') {
+      return '可先浏览权益与价格，登录后开通绑定账号';
+    }
+    if (st === 'subscriber') {
+      return '有效期至 ' + BeatMembership.ymdOf(this.expireAt);
+    }
+    if (st === 'lifetime') {
+      return '已拥有终身权益 · 永久有效';
+    }
+    if (st === 'processing') {
+      return '订单确认中，请稍候';
+    }
+    if (st === 'failed') {
+      return '上次支付未完成，可重新发起';
+    }
+    return '开通高级版，解锁补贴自动计算与工资条识别';
+  }
+
+  // ==================== 套餐 ====================
+
+  private async loadPlans(): Promise<void> {
+    this.plansLoading = true;
+    this.priceDegraded = false;
+    let res: BeatPlansResult = new BeatPlansResult(BeatMembershipProducts.localFallbackPlans(), false, 'LOCAL');
+    try {
+      const hostCtx: common.UIAbilityContext =
+        this.getUIContext().getHostContext() as common.UIAbilityContext;
+      res = await BeatMembershipProducts.loadPlans(hostCtx);
+    } catch (e) {
+      // loadPlans 恒不抛错；此处极端兜底，确保商品区不空白
+      res = new BeatPlansResult(BeatMembershipProducts.localFallbackPlans(), false, 'LOCAL');
+    }
+    if (!this.plansAlive) {
+      return;
+    }
+    this.applyPlans(res);
+  }
+
+  private applyPlans(res: BeatPlansResult): void {
+    const list: BeatPlanItem[] = res.plans;
+    this.plans = list;
+    this.priceDegraded = res.priceDegraded;
+    this.plansLoadedAt = Date.now();
+    this.nowTick = this.plansLoadedAt;
+    this.plansLoading = false;
+    let next: string = '';
+    if (list.length > 0) {
+      let selectedExists: boolean = false;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].id === this.selectedPlanId) {
+          selectedExists = true;
+          break;
+        }
+      }
+      if (selectedExists) {
+        next = this.selectedPlanId;
+      } else {
+        let annualExists: boolean = false;
+        for (let i = 0; i < list.length; i++) {
+          if (list[i].id === 'VIP_1Y') {
+            annualExists = true;
+            break;
+          }
+        }
+        next = annualExists ? 'VIP_1Y' : list[0].id;
+      }
+    }
+    this.selectedPlanId = next;
+    this.syncPlansTimer();
+  }
+
+  private hasSaleCountdown(): boolean {
+    for (let i = 0; i < this.plans.length; i++) {
+      if (this.plans[i].saleEndAt > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private syncPlansTimer(): void {
+    this.stopPlansTimer();
+    if (!this.plansAlive || !this.hasSaleCountdown()) {
+      return;
+    }
+    this.plansTimer = setInterval(() => {
+      this.nowTick = Date.now();
+    }, 60000);
+  }
+
+  private isPioneerPlan(plan: BeatPlanItem): boolean {
+    return plan.id === 'VIP_XF';
+  }
+
+  private planDescText(plan: BeatPlanItem): string {
+    if (this.isPioneerPlan(plan)) {
+      const cd: string = BeatMembershipProducts.countdownText(plan, this.plansLoadedAt, this.nowTick);
+      if (cd.length > 0) {
+        return cd + ' · 一次买断永久有效';
+      }
+      return '限时30天 · 一次买断永久有效';
+    }
+    return plan.desc;
+  }
+
+  private selectedPlan(): BeatPlanItem {
+    const list: BeatPlanItem[] = this.plans;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === this.selectedPlanId) {
+        return list[i];
+      }
+    }
+    if (list.length > 0) {
+      return list[0];
+    }
+    return new BeatPlanItem('', '', '', '', 0, '', false);
+  }
+
+  private isPlanSelected(planId: string): boolean {
+    return this.selectedPlanId === planId;
+  }
+
+  private selectPlan(planId: string): void {
+    this.selectedPlanId = planId;
+  }
+
+  private planSummary(): string {
+    if (this.plans.length === 0) {
+      return this.plansLoading ? '套餐加载中...' : '暂无可用套餐';
+    }
+    const p: BeatPlanItem = this.selectedPlan();
+    return p.name + ' · ' + p.duration;
+  }
+
+  private planPriceText(): string {
+    if (this.plans.length === 0) {
+      return this.plansLoading ? '--' : '';
+    }
+    return this.selectedPlan().priceText;
+  }
+
+  private ctaLabel(): string {
+    const st: string = this.currentState();
+    if (st === 'guest') {
+      return '登录后开通';
+    }
+    if (st === 'processing') {
+      return '订单处理中...';
+    }
+    if (this.plans.length === 0) {
+      return this.plansLoading ? '套餐加载中...' : '立即开通';
+    }
+    const price: string = this.selectedPlan().priceText;
+    if (st === 'subscriber') {
+      return '立即续购 ' + price;
+    }
+    if (st === 'failed') {
+      return '重新支付 ' + price;
+    }
+    return '立即开通 ' + price;
+  }
+
+  private showUpgradeTip(): boolean {
+    const p: BeatPlanItem = this.selectedPlan();
+    return this.currentState() === 'subscriber' && p.isLifetime;
+  }
+
+  private showFailedBanner(): boolean {
+    return this.currentState() === 'failed';
+  }
+
+  private async dismissFailedBanner(): Promise<void> {
+    this.data.purchaseState = '';
+    this.purchaseState = '';
+    await BeatMembership.save(this.data);
+  }
+
+  // ==================== 操作 ====================
+
+  private toast(msg: string): void {
+    this.getUIContext().getPromptAction().showToast({
+      message: msg,
+      duration: 2200,
+      bottom: this.safeBottom + 80
+    });
+  }
+
+  private async doCheckIn(): Promise<void> {
+    const st: string = this.currentState();
+    if (st === 'guest') {
+      this.toast('请先登录后再进行每日签到');
+      return;
+    }
+    if (this.checkedIn) {
+      this.toast('今日已签到，明天继续保持连续记录');
+      return;
+    }
+    const res: BeatCheckInResult = await BeatMembership.checkIn(this.data, this.isMemberState());
+    this.applyData(this.data);
+    this.toast(res.message);
+  }
+
+  private async doRedeem(days: number, cost: number): Promise<void> {
+    if (this.currentState() === 'guest') {
+      this.toast('请先登录后兑换会员时长');
+      return;
+    }
+    const res: BeatRedeemResult = await BeatMembership.redeem(this.data, days, cost);
+    this.applyData(this.data);
+    this.toast(res.message);
+  }
+
+  private async setReminder(key: string, value: boolean): Promise<void> {
+    if (key === 'remind7') {
+      this.remind7 = value;
+      this.data.remind7 = value;
+    } else if (key === 'remind3') {
+      this.remind3 = value;
+      this.data.remind3 = value;
+    } else {
+      this.remind1 = value;
+      this.data.remind1 = value;
+    }
+    await BeatMembership.save(this.data);
+  }
+
+  private reminderValue(key: string): boolean {
+    if (key === 'remind7') {
+      return this.remind7;
+    }
+    if (key === 'remind3') {
+      return this.remind3;
+    }
+    return this.remind1;
+  }
+
+  private onPrimaryCta(): void {
+    const st: string = this.currentState();
+    if (st === 'guest') {
+      this.openAccount();
+      return;
+    }
+    if (st === 'processing') {
+      return;
+    }
+    if (this.plans.length === 0) {
+      this.toast(this.plansLoading ? '套餐加载中，请稍候' : '暂无可用套餐');
+      return;
+    }
+    const p: BeatPlanItem = this.selectedPlan();
+    this.toast('正在发起 ' + p.name + ' (' + p.priceText + ') 支付');
+  }
+
+  private streakPercentText(): string {
+    const pct: number = Math.min(100, Math.round((this.streakDays / 30) * 100));
+    return pct.toString() + '%';
+  }
+
+  private checkinRewardText(): string {
+    if (this.checkedIn) {
+      return '今日已签到';
+    }
+    return this.isMemberState() ? '签到 +6分' : '签到 +5分';
+  }
+
+  private checkinIcon(): Resource {
+    return this.checkedIn ? $r('app.media.ic_mem_calendar_check_primary')
+      : $r('app.media.ic_mem_calendar_check_white');
+  }
+
+  // ==================== UI 构建 ====================
+
+  @Builder
+  headerBar() {
+    Row() {
+      Row() {
+        Image($r('app.media.ic_mem_back'))
+          .width(20)
+          .height(20)
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(18)
+      .backgroundColor(BeatTheme.CARD)
+      .justifyContent(FlexAlign.Center)
+      .shadow({ radius: 6, color: 'rgba(15,23,42,0.08)', offsetY: 1 })
+      .onClick(() => {
+        router.back();
+      })
+      Text('会员中心')
+        .fontSize(17)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(BeatTheme.TEXT)
+        .layoutWeight(1)
+        .textAlign(TextAlign.Center)
+      Row() {
+        Image($r('app.media.ic_mem_receipt'))
+          .width(20)
+          .height(20)
+      }
+      .width(36)
+      .height(36)
+      .borderRadius(18)
+      .backgroundColor(BeatTheme.CARD)
+      .justifyContent(FlexAlign.Center)
+      .shadow({ radius: 6, color: 'rgba(15,23,42,0.08)', offsetY: 1 })
+      .onClick(() => {
+        this.pointsShow = true;
+      })
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: this.safeTop + 8, bottom: 10 })
+    .border({ width: { bottom: 1 }, color: BeatTheme.BORDER })
+  }
+
+  @Builder
+  bannerProcessing() {
+    Row({ space: 12 }) {
+      LoadingProgress()
+        .width(22)
+        .height(22)
+        .color(this.primary())
+      Column({ space: 2 }) {
+        Text('订单处理中')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.primary())
+        Text('正在确认支付结果，请勿重复点击提交')
+          .fontSize(12)
+          .fontColor(BeatTheme.TEXT2)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(this.primarySoft())
+    .borderRadius(16)
+  }
+
+  @Builder
+  bannerFailed() {
+    Row({ space: 10 }) {
+      Image($r('app.media.ic_mem_error'))
+        .width(22)
+        .height(22)
+      Column({ space: 2 }) {
+        Text('支付未完成')
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.dangerColor())
+        Text('请稍后重试，取消支付后当前页面保持不变')
+          .fontSize(12)
+          .fontColor(this.dangerColor())
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      Text('知道了')
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.dangerColor())
+        .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+        .borderRadius(14)
+        .backgroundColor(BeatTheme.CARD)
+        .shadow({ radius: 4, color: 'rgba(15,23,42,0.08)', offsetY: 1 })
+        .onClick(() => {
+          this.dismissFailedBanner();
+        })
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(this.dangerSoft())
+    .borderRadius(16)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  statusCard() {
+    Row() {
+      Row({ space: 12 }) {
+        if (this.logged && this.avatarUrl.length > 0) {
+          Image(this.avatarUrl)
+            .width(48)
+            .height(48)
+            .borderRadius(24)
+            .autoResize(true)
+            .border({ width: 2, color: 'rgba(255,255,255,0.5)' })
+            .alt($r('app.media.startIcon'))
+        } else {
+          Row() {
+            Image(this.statusAvatarIcon())
+              .width(26)
+              .height(26)
+          }
+          .width(48)
+          .height(48)
+          .borderRadius(24)
+          .backgroundColor('rgba(255,255,255,0.2)')
+          .border({ width: 2, color: 'rgba(255,255,255,0.5)' })
+          .justifyContent(FlexAlign.Center)
+        }
+        Column({ space: 2 }) {
+          Row({ space: 8 }) {
+            Text(this.statusNickname())
+              .fontSize(17)
+              .fontWeight(FontWeight.Bold)
+              .fontColor('#FFFFFF')
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.statusBadge())
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.primary())
+              .padding({ left: 10, right: 10, top: 2, bottom: 2 })
+              .borderRadius(10)
+              .backgroundColor('#FFFFFF')
+          }
+          Text(this.expiryText())
+            .fontSize(12)
+            .fontColor('rgba(255,255,255,0.92)')
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+      }
+      .layoutWeight(1)
+      .alignItems(VerticalAlign.Center)
+      Image($r('app.media.ic_mem_medal_white'))
+        .width(30)
+        .height(30)
+        .opacity(0.92)
+    }
+    .width('100%')
+    .padding(16)
+    .borderRadius(20)
+    .linearGradient({
+      angle: 90,
+      colors: [[BEAT_GRAD_START, 0], [BEAT_GRAD_MID, 0.5], [BEAT_GRAD_END, 1]]
+    })
+    .shadow({ radius: 20, color: 'rgba(74,92,232,0.35)', offsetY: 6 })
+  }
+
+  @Builder
+  lifetimeOwnedCard() {
+    Row({ space: 12 }) {
+      Row() {
+        Image($r('app.media.ic_mem_verified'))
+          .width(24)
+          .height(24)
+      }
+      .width(44)
+      .height(44)
+      .borderRadius(22)
+      .backgroundColor(this.primarySoft())
+      .justifyContent(FlexAlign.Center)
+      Column({ space: 2 }) {
+        Text('已拥有终身权益')
+          .fontSize(15)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+        Text('全部高级功能永久可用，无需再购买套餐或续期')
+          .fontSize(12)
+          .fontColor(BeatTheme.TEXT2)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .border({ width: 1, color: 'rgba(59,85,230,0.2)' })
+  }
+
+  @Builder
+  planCard(plan: BeatPlanItem) {
+    Row() {
+      Column({ space: 4 }) {
+        Row({ space: 6 }) {
+          Text(plan.name)
+            .fontSize(15)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(BeatTheme.TEXT)
+          if (plan.badge.length > 0) {
+            Text(plan.badge)
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.isPioneerPlan(plan) ? this.amberColor() : this.primary())
+              .padding({ left: 8, right: 8, top: 2, bottom: 2 })
+              .borderRadius(10)
+              .backgroundColor(this.isPioneerPlan(plan) ? this.amberSoft() : this.primarySoft())
+          }
+        }
+        Text(this.planDescText(plan))
+          .fontSize(12)
+          .fontColor(this.isPioneerPlan(plan) ? this.amberColor() : BeatTheme.TEXT2)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      Row() {
+        Text(plan.priceText)
+          .fontSize(20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.primary())
+        Text(' / ' + plan.duration)
+          .fontSize(12)
+          .fontColor(BeatTheme.TEXT2)
+          .margin({ bottom: 1 })
+      }
+      .alignItems(VerticalAlign.Bottom)
+      .margin({ left: 8 })
+    }
+    .width('100%')
+    .padding(14)
+    .backgroundColor(this.isPlanSelected(plan.id) ? this.primarySoft60() : this.wellBg())
+    .borderRadius(16)
+    .border({ width: 1, color: this.isPlanSelected(plan.id) ? this.primary() : Color.Transparent })
+    .onClick(() => {
+      this.selectPlan(plan.id);
+    })
+  }
+
+  @Builder
+  plansLoadingView() {
+    Row({ space: 10 }) {
+      LoadingProgress()
+        .width(20)
+        .height(20)
+        .color(this.primary())
+      Text('正在获取在售套餐与价格...')
+        .fontSize(13)
+        .fontColor(BeatTheme.TEXT2)
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 18, bottom: 18 })
+    .backgroundColor(this.wellBg())
+    .borderRadius(16)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  priceDegradedTip() {
+    Row({ space: 8 }) {
+      Image($r('app.media.ic_mem_info'))
+        .width(16)
+        .height(16)
+        .margin({ top: 2 })
+      Text('部分价格暂未从应用市场获取，当前展示为参考价，最终以支付页为准')
+        .fontSize(12)
+        .fontColor(this.amberColor())
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+    .backgroundColor(this.amberSoft())
+    .borderRadius(12)
+    .alignItems(VerticalAlign.Top)
+  }
+
+  @Builder
+  plansSection() {
+    Column({ space: 12 }) {
+      Row() {
+        Text('选择会员套餐')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+        Blank()
+        Text('单次购买')
+          .fontSize(12)
+          .fontColor(BeatTheme.TEXT2)
+      }
+      .width('100%')
+      if (this.plansLoading) {
+        this.plansLoadingView()
+      } else if (this.plans.length === 0) {
+        Text('暂无可用套餐')
+          .fontSize(13)
+          .fontColor(BeatTheme.TEXT2)
+          .width('100%')
+          .textAlign(TextAlign.Center)
+          .padding({ top: 20, bottom: 20 })
+      } else {
+        Column({ space: 10 }) {
+          ForEach(this.plans, (plan: BeatPlanItem) => {
+            this.planCard(plan)
+          }, (plan: BeatPlanItem) => plan.id)
+        }
+        .width('100%')
+      }
+      if (this.priceDegraded) {
+        this.priceDegradedTip()
+      }
+      if (this.showUpgradeTip()) {
+        Row({ space: 8 }) {
+          Image($r('app.media.ic_mem_info'))
+            .width(16)
+            .height(16)
+            .margin({ top: 2 })
+          Text('升级终身版时，当前月度/年度会员剩余时长不抵扣')
+            .fontSize(12)
+            .fontColor(this.amberColor())
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+        .backgroundColor(this.amberSoft())
+        .borderRadius(12)
+        .alignItems(VerticalAlign.Top)
+      }
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+    .shadow({ radius: 12, color: 'rgba(15,23,42,0.04)', offsetY: 2 })
+  }
+
+  @Builder
+  benefitHeaderCell(leftText: string, midText: string, rightText: string) {
+    Row() {
+      Text(leftText)
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(BeatTheme.TEXT2)
+        .padding({ left: 12 })
+        .layoutWeight(1)
+      Text(midText)
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(BeatTheme.TEXT2)
+        .width(64)
+        .textAlign(TextAlign.Center)
+      Row() {
+        Text(rightText)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.primary())
+      }
+      .width(80)
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.primarySoft60())
+    }
+    .width('100%')
+    .height(40)
+    .backgroundColor(this.wellBg())
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  benefitRow(title: string, desc: string, freeText: string, vipText: string, vipCheck: boolean,
+    rowH: number) {
+    Row() {
+      Column({ space: 2 }) {
+        Text(title)
+          .fontSize(13)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.TEXT)
+        Text(desc)
+          .fontSize(11)
+          .fontColor(BeatTheme.TEXT2)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      .padding({ left: 12, right: 6 })
+      Row() {
+        Text(freeText)
+          .fontSize(11)
+          .fontColor(BeatTheme.TEXT2)
+      }
+      .width(64)
+      .justifyContent(FlexAlign.Center)
+      Row() {
+        if (vipCheck) {
+          Image($r('app.media.ic_mem_check_circle'))
+            .width(19)
+            .height(19)
+        } else {
+          Text(vipText)
+            .fontSize(11)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.primary())
+        }
+      }
+      .width(80)
+      .height('100%')
+      .justifyContent(FlexAlign.Center)
+      .backgroundColor(this.primarySoft25())
+    }
+    .width('100%')
+    .height(rowH)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  benefitsSection() {
+    Column({ space: 12 }) {
+      Row() {
+        Text('高级版权益')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+        Blank()
+        Text('免费版 vs 高级版')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.primary())
+      }
+      .width('100%')
+      Column() {
+        this.benefitHeaderCell('权益项目', '免费版', '高级版')
+        Column() {
+          this.benefitRow('四种补贴自动计算', '按月、按工作日、按班次、按工时', '—', '', true, 66)
+        }
+        .width('100%')
+        .border({ width: { top: 1 }, color: this.dividerColor() })
+        Column() {
+          this.benefitRow('工资条图片识别与结果编辑', '智能提取明细并核对偏差', '—', '', true, 66)
+        }
+        .width('100%')
+        .border({ width: { top: 1 }, color: this.dividerColor() })
+        Column() {
+          this.benefitRow('收入分类统计与对比趋势', '预计与实际工资对比趋势', '基础', '', true, 66)
+        }
+        .width('100%')
+        .border({ width: { top: 1 }, color: this.dividerColor() })
+        Column() {
+          this.benefitRow('高级数据导出', '自定义时间范围与字段、年度收入汇总、工资条核对结果导出',
+            '—', '', true, 84)
+        }
+        .width('100%')
+        .border({ width: { top: 1 }, color: this.dividerColor() })
+        Column() {
+          this.benefitRow('每日签到基础积分加成20%', '会员每日签到可得 6 积分', '5分/天', '6分/天', false, 66)
+        }
+        .width('100%')
+        .border({ width: { top: 1 }, color: this.dividerColor() })
+      }
+      .width('100%')
+      .border({ width: 1, color: BeatTheme.BORDER })
+      .borderRadius(14)
+      .clip(true)
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+    .shadow({ radius: 12, color: 'rgba(15,23,42,0.04)', offsetY: 2 })
+  }
+
+  @Builder
+  milestone(dayText: string, rewardText: string, active: boolean) {
+    Column({ space: 1 }) {
+      Text(dayText)
+        .fontSize(11)
+        .fontColor(BeatTheme.TEXT2)
+      Text(rewardText)
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(active ? this.primary() : BeatTheme.TEXT)
+    }
+    .layoutWeight(1)
+    .padding({ top: 6, bottom: 6 })
+    .borderRadius(12)
+    .backgroundColor(active ? 'rgba(236,239,254,0.8)' : this.wellBg())
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  redeemCard(title: string, costText: string, days: number, cost: number) {
+    Column({ space: 10 }) {
+      Column({ space: 2 }) {
+        Text(title)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.TEXT)
+        Text(costText)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.primary())
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      Button('立即兑换')
+        .width('100%')
+        .height(30)
+        .fontSize(12)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.primary())
+        .backgroundColor('#FFFFFF')
+        .borderRadius(15)
+        .shadow({ radius: 4, color: 'rgba(15,23,42,0.08)', offsetY: 1 })
+        .onClick(() => {
+          this.doRedeem(days, cost);
+        })
+    }
+    .layoutWeight(1)
+    .padding(12)
+    .backgroundColor(this.wellBg())
+    .borderRadius(14)
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  pointsSection() {
+    Column({ space: 12 }) {
+      Row() {
+        Text('我的积分')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+        Blank()
+        Row({ space: 2 }) {
+          Text('积分明细')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.primary())
+          Image($r('app.media.ic_mem_chevron_right'))
+            .width(16)
+            .height(16)
+        }
+        .onClick(() => {
+          this.pointsShow = true;
+        })
+      }
+      .width('100%')
+
+      Row() {
+        Row({ space: 20 }) {
+          Column({ space: 1 }) {
+            Text('可用积分')
+              .fontSize(12)
+              .fontColor(BeatTheme.TEXT2)
+            Text(this.availablePoints.toString())
+              .fontSize(24)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.primary())
+          }
+          .alignItems(HorizontalAlign.Start)
+          if (this.frozenPoints > 0 && this.currentState() !== 'guest') {
+            Column({ space: 1 }) {
+              Text('冻结积分')
+                .fontSize(12)
+                .fontColor(BeatTheme.TEXT2)
+              Text(this.frozenPoints.toString())
+                .fontSize(18)
+                .fontWeight(FontWeight.Bold)
+                .fontColor(this.amberColor())
+            }
+            .alignItems(HorizontalAlign.Start)
+            .padding({ left: 16 })
+            .border({ width: { left: 1 }, color: BeatTheme.BORDER })
+          }
+        }
+        .alignItems(VerticalAlign.Center)
+        Blank()
+        Row({ space: 5 }) {
+          Image(this.checkinIcon())
+            .width(17)
+            .height(17)
+          Text(this.checkinRewardText())
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.checkedIn ? this.primary() : '#FFFFFF')
+        }
+        .height(36)
+        .padding({ left: 14, right: 14 })
+        .borderRadius(18)
+        .backgroundColor(this.checkedIn ? this.primarySoft() : this.primary())
+        .shadow({
+          radius: 12,
+          color: this.checkedIn ? 'rgba(0,0,0,0)' : 'rgba(59,85,230,0.28)',
+          offsetY: 4
+        })
+        .onClick(() => {
+          this.doCheckIn();
+        })
+      }
+      .width('100%')
+      .padding(14)
+      .backgroundColor(this.wellBg())
+      .borderRadius(16)
+
+      Column({ space: 8 }) {
+        Row() {
+          Text('30天连续签到进度')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(BeatTheme.TEXT)
+          Blank()
+          Text('已连续 ' + this.streakDays.toString() + ' / 30 天')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.primary())
+        }
+        .width('100%')
+        Row() {
+          Row()
+            .width(this.streakPercentText())
+            .height(8)
+            .borderRadius(4)
+            .backgroundColor(this.primary())
+        }
+        .width('100%')
+        .height(8)
+        .borderRadius(4)
+        .backgroundColor(this.wellBg())
+        .clip(true)
+        Row({ space: 8 }) {
+          this.milestone('第7天', '另加 10 分', this.streakDays >= 7)
+          this.milestone('第15天', '另加 20 分', this.streakDays >= 15)
+          this.milestone('第30天', '另加 30 分', this.streakDays >= 30)
+        }
+        .width('100%')
+        Text('每天签到得5分（会员6分）；购买会员每实付1元得20积分')
+          .fontSize(11)
+          .fontColor(BeatTheme.TEXT2)
+          .width('100%')
+      }
+      .width('100%')
+
+      if (!this.isLifetimeState()) {
+        Column({ space: 10 }) {
+          Text('积分兑换会员时长')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(BeatTheme.TEXT)
+            .width('100%')
+          Row({ space: 10 }) {
+            this.redeemCard('1天会员', '300 积分', 1, 300)
+            this.redeemCard('7天会员', '700 积分', 7, 700)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .padding({ top: 12 })
+        .border({ width: { top: 1 }, color: this.dividerColor() })
+        .alignItems(HorizontalAlign.Start)
+      }
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+    .shadow({ radius: 12, color: 'rgba(15,23,42,0.04)', offsetY: 2 })
+  }
+
+  @Builder
+  reminderRow(label: string, key: string, showDivider: boolean) {
+    Row() {
+      Text(label)
+        .fontSize(14)
+        .fontColor(BeatTheme.TEXT)
+      Blank()
+      Toggle({ type: ToggleType.Switch, isOn: this.reminderValue(key) })
+        .selectedColor(this.primary())
+        .switchStyle({ unselectedColor: BeatTheme.SWITCH_TRACK_OFF, pointColor: '#FFFFFF' })
+        .onChange((v: boolean) => {
+          this.setReminder(key, v);
+        })
+    }
+    .width('100%')
+    .height(44)
+    .border({ width: showDivider ? { top: 1 } : { top: 0 }, color: this.dividerColor() })
+  }
+
+  @Builder
+  remindersSection() {
+    Column({ space: 4 }) {
+      Column({ space: 2 }) {
+        Text('到期提醒')
+          .fontSize(16)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+        Text('开启后将在会员到期前发送站内与通知提醒')
+          .fontSize(12)
+          .fontColor(BeatTheme.TEXT2)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      .padding({ bottom: 4 })
+      this.reminderRow('到期前 7 天提醒', 'remind7', false)
+      this.reminderRow('到期前 3 天提醒', 'remind3', true)
+      this.reminderRow('到期前 1 天提醒', 'remind1', true)
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+    .shadow({ radius: 12, color: 'rgba(15,23,42,0.04)', offsetY: 2 })
+  }
+
+  @Builder
+  noticeItem(text: string) {
+    Row({ space: 8 }) {
+      Text('•')
+        .fontSize(12)
+        .fontColor(BeatTheme.TEXT2)
+      Text(text)
+        .fontSize(12)
+        .lineHeight(18)
+        .fontColor(BeatTheme.TEXT2)
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .alignItems(VerticalAlign.Top)
+  }
+
+  @Builder
+  noticeSection() {
+    Column({ space: 8 }) {
+      Text('购买须知')
+        .fontSize(15)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(BeatTheme.TEXT)
+      this.noticeItem('本服务为单次手动购买，到期不默认扣款，可按需手动续购。')
+      this.noticeItem('会员权益与当前 Beat 账号绑定，登录同一账号即可同步权益。')
+      this.noticeItem('最终实付价格以支付页显示为准，积分将在订单确认后发放。')
+    }
+    .width('100%')
+    .padding(16)
+    .backgroundColor(BeatTheme.CARD)
+    .borderRadius(20)
+    .alignItems(HorizontalAlign.Start)
+    .shadow({ radius: 12, color: 'rgba(15,23,42,0.04)', offsetY: 2 })
+  }
+
+  @Builder
+  bottomBar() {
+    Row({ space: 16 }) {
+      Column({ space: 1 }) {
+        Text(this.planSummary())
+          .fontSize(12)
+          .fontColor(BeatTheme.TEXT2)
+        Text(this.planPriceText())
+          .fontSize(20)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.primary())
+      }
+      .alignItems(HorizontalAlign.Start)
+      Button(this.ctaLabel())
+        .layoutWeight(1)
+        .constraintSize({ maxWidth: 230 })
+        .height(46)
+        .fontSize(15)
+        .fontWeight(FontWeight.Medium)
+        .fontColor('#FFFFFF')
+        .backgroundColor(this.primary())
+        .borderRadius(23)
+        .enabled(this.currentState() !== 'processing')
+        .opacity(this.currentState() === 'processing' ? 0.6 : 1)
+        .shadow({ radius: 14, color: 'rgba(59,85,230,0.32)', offsetY: 4 })
+        .onClick(() => {
+          this.onPrimaryCta();
+        })
+    }
+    .width('100%')
+    .padding({ left: 16, right: 16, top: 12, bottom: this.safeBottom + 12 })
+    .backgroundColor(BeatTheme.CARD)
+    .border({ width: { top: 1 }, color: BeatTheme.BORDER })
+    .shadow({ radius: 20, color: 'rgba(15,23,42,0.06)', offsetY: -4 })
+  }
+
+  @Builder
+  pointsDetailRow(entry: BeatPointsEntry, showDivider: boolean) {
+    Row() {
+      Column({ space: 2 }) {
+        Text(entry.title)
+          .fontSize(14)
+          .fontColor(BeatTheme.TEXT)
+        Text(entry.timeText)
+          .fontSize(11)
+          .fontColor(BeatTheme.TEXT2)
+      }
+      .alignItems(HorizontalAlign.Start)
+      .layoutWeight(1)
+      if (entry.frozen) {
+        Text(entry.delta.toString() + ' (冻结)')
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.amberColor())
+      } else {
+        Text((entry.delta >= 0 ? '+' : '') + entry.delta.toString())
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(entry.delta >= 0 ? this.primary() : BeatTheme.TEXT)
+      }
+    }
+    .width('100%')
+    .padding({ top: 10, bottom: 10 })
+    .border({ width: showDivider ? { top: 1 } : { top: 0 }, color: this.dividerColor() })
+  }
+
+  @Builder
+  pointsModal() {
+    Column() {
+      Column({ space: 8 }) {
+        Row() {
+          Text('积分明细')
+            .fontSize(16)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(BeatTheme.TEXT)
+          Blank()
+          Row() {
+            Image($r('app.media.ic_mem_close'))
+              .width(18)
+              .height(18)
+          }
+          .width(32)
+          .height(32)
+          .borderRadius(16)
+          .backgroundColor(this.wellBg())
+          .justifyContent(FlexAlign.Center)
+          .onClick(() => {
+            this.pointsShow = false;
+          })
+        }
+        .width('100%')
+        if (this.history.length === 0) {
+          Text('暂无积分明细')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+            .width('100%')
+            .textAlign(TextAlign.Center)
+            .padding({ top: 32, bottom: 32 })
+        } else {
+          Scroll() {
+            Column() {
+              ForEach(this.history, (entry: BeatPointsEntry, idx: number) => {
+                this.pointsDetailRow(entry, idx > 0)
+              }, (entry: BeatPointsEntry) => entry.id)
+            }
+            .width('100%')
+          }
+          .width('100%')
+          .constraintSize({ maxHeight: 320 })
+          .scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring)
+        }
+      }
+      .width('100%')
+      .padding({ left: 20, right: 20, top: 20, bottom: this.safeBottom + 20 })
+      .backgroundColor(BeatTheme.CARD)
+      .borderRadius({ topLeft: 24, topRight: 24 })
+      .constraintSize({ maxWidth: BeatBreakpoint.dialogMax() })
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.End)
+    .alignItems(HorizontalAlign.Center)
+    .backgroundColor('rgba(0,0,0,0.4)')
+    .onClick(() => {
+      this.pointsShow = false;
+    })
+  }
+
+  build() {
+    Stack() {
+      Column() {
+        this.headerBar()
+        Scroll() {
+          Row() {
+            Column({ space: 14 }) {
+              if (this.currentState() === 'processing') {
+                this.bannerProcessing()
+              }
+              if (this.showFailedBanner()) {
+                this.bannerFailed()
+              }
+              this.statusCard()
+              if (this.isLifetimeState()) {
+                this.lifetimeOwnedCard()
+              } else {
+                this.plansSection()
+              }
+              this.benefitsSection()
+              this.pointsSection()
+              if (!this.isLifetimeState()) {
+                this.remindersSection()
+              }
+              this.noticeSection()
+            }
+            .width('100%')
+            .padding({
+              left: 16,
+              right: 16,
+              top: 8,
+              bottom: this.isLifetimeState() ? 28 : 12
+            })
+            .alignItems(HorizontalAlign.Start)
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.Center)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .constraintSize({ maxWidth: BeatBreakpoint.contentMaxOf(this.beatBp) })
+        if (!this.isLifetimeState()) {
+          this.bottomBar()
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(BeatTheme.BG)
+      .constraintSize({ maxWidth: BeatBreakpoint.contentMaxOf(this.beatBp) })
+
+      if (this.pointsShow) {
+        this.pointsModal()
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(BeatTheme.BG)
+    .bindSheet($$this.accountShow, this.accountBuilder(), {
+      detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+      dragBar: true,
+      showClose: true,
+      backgroundColor: BeatTheme.CARD
+    })
+  }
+}

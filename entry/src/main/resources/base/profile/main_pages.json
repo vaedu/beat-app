@@ -4,6 +4,7 @@
     "pages/About",
     "pages/Feedback",
     "pages/SyncStatus",
-    "pages/ReportExport"
+    "pages/ReportExport",
+    "pages/Membership"
   ]
 }
