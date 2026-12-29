@@ -5,6 +5,7 @@
  * 通知中心 Sheet、Toast 与激励词弹层
  */
 import { window, uiMaterial } from '@kit.ArkUI';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BeatStore } from '../data/BeatStore';
 import { BeatHoliday } from '../service/BeatHoliday';
@@ -38,6 +39,41 @@ const GUIDE_STEPS: string[] = [
 
 const DOMAIN = 0x0000;
 const TAG = 'beat';
+
+/**
+ * 底部页签栏样式适配：
+ * - API 26+ 使用沉浸光感悬浮胶囊页签栏（barFloatingStyle + uiMaterial 系统材质）；
+ * - 低版本系统不支持上述 API，降级为普通底部页签栏（纯色背景），避免直接访问
+ *   uiMaterial.ImmersiveStyle / barFloatingStyle 导致启动闪退。
+ */
+class TabsFloatingModifier implements AttributeModifier<TabsAttribute> {
+  private supported: boolean = false;
+  private margin: number = 0;
+  private fallbackBg: string = '#FFFFFF';
+
+  constructor(supported: boolean, margin: number, fallbackBg: string) {
+    this.supported = supported;
+    this.margin = margin;
+    this.fallbackBg = fallbackBg;
+  }
+
+  applyNormalAttribute(instance: TabsAttribute): void {
+    if (!this.supported) {
+      instance.barBackgroundColor(this.fallbackBg);
+      return;
+    }
+    instance.barBackgroundColor(Color.Transparent);
+    instance.barFloatingStyle({
+      barBottomMargin: this.margin,
+      barWidth: { mediumBarWidth: 560, largeBarWidth: 600 },
+      systemMaterial: new uiMaterial.ImmersiveMaterial({
+        style: uiMaterial.ImmersiveStyle.REGULAR,
+        applyShadow: true,
+        interactive: true
+      })
+    });
+  }
+}
 
 @Entry
 @Component
@@ -78,6 +114,11 @@ struct Index {
   /** 悬浮页签栏距底部避让高度：直板手机紧贴规范下限（30vp，≥28vp），大屏/折叠屏稍作抬高 */
   private barBottomMargin(): number {
     return this.safeBottom + (this.beatBp === 0 ? 30 : 36);
+  }
+
+  /** 页签栏动态样式：仅 API 26+ 启用沉浸光感悬浮样式，低版本降级为普通页签栏 */
+  private tabsFloatingModifier(): TabsFloatingModifier {
+    return new TabsFloatingModifier(deviceInfo.sdkApiVersion >= 26, this.barBottomMargin(), BeatTheme.CARD);
   }
 
   aboutToAppear(): void {
@@ -634,17 +675,8 @@ struct Index {
           .barHeight(60)
           // 内容延伸到页签栏之后，由沉浸材质做实时模糊
           .barOverlap(true)
-          .barBackgroundColor(Color.Transparent)
-          // 沉浸光感：悬浮胶囊页签栏 + 系统沉浸式材质（自适应深浅色与算力）
-          .barFloatingStyle({
-            barBottomMargin: this.barBottomMargin(),
-            barWidth: { mediumBarWidth: 560, largeBarWidth: 600 },
-            systemMaterial: new uiMaterial.ImmersiveMaterial({
-              style: uiMaterial.ImmersiveStyle.REGULAR,
-              applyShadow: true,
-              interactive: true
-            })
-          })
+          // 沉浸光感：API 26+ 悬浮胶囊页签栏 + 系统材质；低版本降级纯色页签栏
+          .attributeModifier(this.tabsFloatingModifier())
           .scrollable(false)
           .layoutWeight(1)
           // 点击页签立即更新选中态，避免高亮跟随切换动画延迟
