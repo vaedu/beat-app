@@ -720,7 +720,50 @@ struct MembershipPage {
     return this.selectedPlan().priceText;
   }
 
+  /** 购买功能全局开关（关闭时底部按钮显示“尚未开放”并置灰禁用） */
+  private ctaLaunchOpen(): boolean {
+    return BeatMembershipPurchase.isLaunchEnabled();
+  }
+
+  private ctaEnabled(): boolean {
+    if (!this.ctaLaunchOpen()) {
+      return false;
+    }
+    return this.currentState() !== 'processing';
+  }
+
+  private ctaFgColor(): string {
+    if (!this.ctaLaunchOpen()) {
+      return BeatTheme.isDark() ? '#A3AAB8' : '#6B7280';
+    }
+    return '#FFFFFF';
+  }
+
+  private ctaBgColor(): string {
+    if (!this.ctaLaunchOpen()) {
+      return BeatTheme.isDark() ? '#3A3F4A' : '#D8DBE2';
+    }
+    return this.primary();
+  }
+
+  private ctaShadowColor(): string {
+    if (!this.ctaLaunchOpen()) {
+      return 'rgba(0,0,0,0)';
+    }
+    return 'rgba(59,85,230,0.32)';
+  }
+
+  private ctaOpacity(): number {
+    if (!this.ctaLaunchOpen()) {
+      return 1;
+    }
+    return this.currentState() === 'processing' ? 0.6 : 1;
+  }
+
   private ctaLabel(): string {
+    if (!this.ctaLaunchOpen()) {
+      return '尚未开放';
+    }
     const st: string = this.currentState();
     if (st === 'guest') {
       return '登录后开通';
@@ -2159,12 +2202,12 @@ struct MembershipPage {
         .height(46)
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
-        .fontColor('#FFFFFF')
-        .backgroundColor(this.primary())
+        .fontColor(this.ctaFgColor())
+        .backgroundColor(this.ctaBgColor())
         .borderRadius(23)
-        .enabled(this.currentState() !== 'processing')
-        .opacity(this.currentState() === 'processing' ? 0.6 : 1)
-        .shadow({ radius: 14, color: 'rgba(59,85,230,0.32)', offsetY: 4 })
+        .enabled(this.ctaEnabled())
+        .opacity(this.ctaOpacity())
+        .shadow({ radius: 14, color: this.ctaShadowColor(), offsetY: 4 })
         .onClick(() => {
           this.onPrimaryCta();
         })
