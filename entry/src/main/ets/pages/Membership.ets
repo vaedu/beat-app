@@ -1,29 +1,36 @@
 ﻿/**
  * 会员中心页（由「我的-会员中心」进入）：
  * 会员状态卡、套餐选择（先锋终身/年度/月度/终身）、免费版 vs 高级版权益对比、
- * 积分与每日签到（连续签到进度、里程碑、积分兑换会员时长）、到期提醒、购买须知、
+ * 积分与每日签到（连续签到进度、里程碑）、积分商城（后端商品动态展示）、到期提醒、购买须知、
  * 底部固定开通按钮与积分明细弹层；支持状态预览切换各交互态
  */
 import { router } from '@kit.ArkUI';
 import { common } from '@kit.AbilityKit';
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BeatStore } from '../data/BeatStore';
 import { BeatTheme } from '../utils/BeatTheme';
 import { BeatBreakpoint } from '../utils/BeatBreakpoint';
 import { BeatMembership } from '../service/BeatMembership';
+import { BeatMembershipPoints } from '../service/BeatMembershipPoints';
 import { BeatMembershipProducts } from '../service/BeatMembershipProducts';
 import { BeatMembershipEntitlement } from '../service/BeatMembershipEntitlement';
 import { BeatMembershipPurchase } from '../service/BeatMembershipPurchase';
 import { BeatAccountGuard } from '../service/BeatAccountGuard';
 import { AccountSheet } from './AccountSheet';
+import { CheckInSuccessDialog } from './CheckInSuccessDialog';
 import {
-  BeatMembershipData, BeatPointsEntry, BeatPlanItem, BeatCheckInResult, BeatRedeemResult, BeatPlansResult,
-  BeatEntitlementResult, BeatPurchaseOutcome
+  BeatMembershipData, BeatPointsEntry, BeatPlanItem, BeatPlansResult,
+  BeatEntitlementResult, BeatPurchaseOutcome, BeatPointsOverview, BeatPointsCheckInResult,
+  BeatStoreProduct, BeatPointsStoreResult
 } from '../model/BeatMembership';
 
 const BEAT_PRIMARY: string = '#3B55E6';
 const BEAT_GRAD_START: string = '#4A5CE8';
 const BEAT_GRAD_MID: string = '#5B50E6';
 const BEAT_GRAD_END: string = '#6D46E2';
+const LOG_TAG: string = 'MembershipPage';
+const LOG_DOMAIN: number = 0x0001;
+const POINTS_PAGE_SIZE: number = 20;
 
 @Entry
 @Component
@@ -43,6 +50,15 @@ struct MembershipPage {
   @State streakDays: number = 0;
   @State checkedIn: boolean = false;
   @State history: BeatPointsEntry[] = [];
+  /** 积分查询态：guest / loading / failed / ok */
+  @State pointsState: string = 'guest';
+  /** 积分商城查询态：guest / loading / failed / ok（独立于 pointsState，失败互不影响） */
+  @State storeState: string = 'guest';
+  @State storeItems: BeatStoreProduct[] = [];
+  @State pointsPage: number = 1;
+  @State pointsHasNext: boolean = false;
+  @State pointsLoadingMore: boolean = false;
+  @State checkinBusy: boolean = false;
   @State remind7: boolean = true;
   @State remind3: boolean = true;
   @State remind1: boolean = true;
@@ -54,6 +70,11 @@ struct MembershipPage {
   @State priceDegraded: boolean = false;
   @State pointsShow: boolean = false;
   @State accountShow: boolean = false;
+  /** 签到成功窗口展示状态与展示数据（手动签到成功） */
+  @State checkinDialogShow: boolean = false;
+  @State checkinDialogPoints: number = 0;
+  @State checkinDialogBalance: number = 0;
+  @State checkinDialogCycleDay: number = 0;
   @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
   @StorageLink('beatDark') darkTheme: boolean = false;
   @StorageLink('beatSafeTop') safeTop: number = 0;
@@ -67,6 +88,12 @@ struct MembershipPage {
   /** 会员权益请求序号与发起时账号标识：防旧账号晚到响应串号 */
   private entSeq: number = 0;
   private entAccountKey: string = '';
+  /** 积分请求序号与发起时账号标识：防旧账号晚到响应串号 */
+  private pointsSeq: number = 0;
+  private pointsAccountKey: string = '';
+  /** 积分商城请求序号与发起时账号标识：防旧账号晚到响应串号 */
+  private storeSeq: number = 0;
+  private storeAccountKey: string = '';
 
   aboutToAppear(): void {
     this.plansAlive = true;
@@ -74,6 +101,8 @@ struct MembershipPage {
     this.refreshData();
     this.loadPlans();
     this.refreshEntitlement();
+    this.refreshPointsFirstPage();
+    this.refreshStore();
   }
 
   aboutToDisappear(): void {
@@ -91,9 +120,11 @@ struct MembershipPage {
   onVersionChange(): void {
     this.syncAccount();
     this.refreshData();
-    // 仅账号标识变化（登录/退出/切换账号）时重新查询权益，避免本地保存触发重复请求
+    // 仅账号标识变化（登录/退出/切换账号）时重新查询权益、积分与商城，避免本地保存触发重复请求
     if (this.accountKey() !== this.entAccountKey) {
       this.refreshEntitlement();
+      this.refreshPointsFirstPage();
+      this.refreshStore();
     }
   }
 
@@ -184,6 +215,8 @@ struct MembershipPage {
         this.refreshData();
         if (this.accountKey() !== this.entAccountKey) {
           this.refreshEntitlement();
+          this.refreshPointsFirstPage();
+          this.refreshStore();
         }
       },
       onClose: () => {
@@ -198,16 +231,166 @@ struct MembershipPage {
     this.applyData(d);
   }
 
+  /** 本地数据仅用于到期提醒开关；积分/签到字段不再读写本地模拟数据 */
   private applyData(d: BeatMembershipData): void {
     this.data = d;
-    this.availablePoints = d.availablePoints;
-    this.frozenPoints = d.frozenPoints;
-    this.streakDays = d.streakDays;
-    this.checkedIn = BeatMembership.checkedInToday(d);
-    this.history = d.history;
     this.remind7 = d.remind7;
     this.remind3 = d.remind3;
     this.remind1 = d.remind1;
+  }
+
+  // ==================== 积分（后端） ====================
+
+  /** 清空积分展示态（游客/失败/切换账号时使用，不误判为 0 积分成功态） */
+  private resetPointsFields(): void {
+    this.availablePoints = 0;
+    this.frozenPoints = 0;
+    this.streakDays = 0;
+    this.checkedIn = false;
+    this.history = [];
+    this.pointsPage = 1;
+    this.pointsHasNext = false;
+  }
+
+  /**
+   * 刷新积分首屏：
+   * - 游客不请求接口，积分区清零置 guest；
+   * - 已登录置 loading，调用积分服务查询第一页；响应校验请求序号、账号标识与页面存活，丢弃过期/旧账号结果；
+   * - 成功写入余额/冻结/连续天数/签到状态/流水映射并置 ok；失败置 failed（不展示本地模拟、不误判 0）。
+   */
+  private async refreshPointsFirstPage(): Promise<void> {
+    const key: string = this.accountKey();
+    this.pointsAccountKey = key;
+    const seq: number = ++this.pointsSeq;
+    this.pointsLoadingMore = false;
+    this.checkinBusy = false;
+    this.resetPointsFields();
+    if (!this.store.isLogged()) {
+      this.pointsState = 'guest';
+      return;
+    }
+    this.pointsState = 'loading';
+    const res: BeatPointsOverview = await BeatMembershipPoints.fetchOverview(1, POINTS_PAGE_SIZE);
+    if (seq !== this.pointsSeq || key !== this.accountKey() || !this.plansAlive) {
+      return;
+    }
+    this.applyPointsOverview(res);
+  }
+
+  private applyPointsOverview(res: BeatPointsOverview): void {
+    this.pointsLoadingMore = false;
+    if (!res.ok) {
+      this.resetPointsFields();
+      this.pointsState = 'failed';
+      return;
+    }
+    this.pointsState = 'ok';
+    this.availablePoints = res.available;
+    this.frozenPoints = res.frozen;
+    this.streakDays = res.cycleDay;
+    this.checkedIn = res.checkedInToday;
+    this.pointsPage = res.records.page;
+    this.pointsHasNext = res.records.hasNext;
+    this.history = BeatMembershipPoints.toEntries(res.records.items, res.records.page);
+  }
+
+  /**
+   * 加载更多流水：仅 ok 且 hasNext 且非加载中时请求下一页；
+   * 响应校验序号/账号/页面存活后追加；失败保留已有列表并提示重试。
+   */
+  private async loadMorePoints(): Promise<void> {
+    if (this.pointsState !== 'ok' || !this.pointsHasNext || this.pointsLoadingMore) {
+      return;
+    }
+    if (!this.store.isLogged()) {
+      return;
+    }
+    const key: string = this.accountKey();
+    const seq: number = this.pointsSeq;
+    const nextPage: number = this.pointsPage + 1;
+    this.pointsLoadingMore = true;
+    const res: BeatPointsOverview = await BeatMembershipPoints.fetchOverview(nextPage, POINTS_PAGE_SIZE);
+    if (seq !== this.pointsSeq || key !== this.pointsAccountKey || key !== this.accountKey() || !this.plansAlive) {
+      return;
+    }
+    if (!res.ok) {
+      this.pointsLoadingMore = false;
+      this.toast('积分明细加载失败，请稍后重试');
+      return;
+    }
+    const more: BeatPointsEntry[] = BeatMembershipPoints.toEntries(res.records.items, res.records.page);
+    const merged: BeatPointsEntry[] = [];
+    for (let i = 0; i < this.history.length; i++) {
+      merged.push(this.history[i]);
+    }
+    for (let i = 0; i < more.length; i++) {
+      merged.push(more[i]);
+    }
+    this.history = merged;
+    this.pointsPage = res.records.page;
+    this.pointsHasNext = res.records.hasNext;
+    this.pointsLoadingMore = false;
+  }
+
+  /** 签到成功后静默重拉第一页流水覆盖（不切 loading）；失败保留签到结果并记录日志 */
+  private async refreshPointsAfterCheckIn(): Promise<void> {
+    if (!this.store.isLogged()) {
+      return;
+    }
+    const key: string = this.accountKey();
+    const seq: number = ++this.pointsSeq;
+    this.pointsLoadingMore = false;
+    const res: BeatPointsOverview = await BeatMembershipPoints.fetchOverview(1, POINTS_PAGE_SIZE);
+    if (seq !== this.pointsSeq || key !== this.pointsAccountKey || key !== this.accountKey() || !this.plansAlive) {
+      return;
+    }
+    if (!res.ok) {
+      hilog.warn(LOG_DOMAIN, LOG_TAG, '签到后刷新积分流水失败：code=%{public}d msg=%{public}s',
+        res.errCode, res.errMsg);
+      return;
+    }
+    this.applyPointsOverview(res);
+  }
+
+  /** 打开积分明细：游客引导先登录且不打开弹层 */
+  private openPointsDetail(): void {
+    if (!this.store.isLogged()) {
+      this.toast('请先登录后查看积分明细');
+      return;
+    }
+    this.pointsShow = true;
+  }
+
+  // ==================== 积分商城（后端） ====================
+
+  /**
+   * 刷新积分商城商品：
+   * - 游客不请求接口，置 guest 并清空商品；
+   * - 已登录先置 loading 并清空旧商品，调用积分商城服务；响应校验请求序号、账号标识与页面存活，丢弃过期/旧账号结果；
+   * - 成功置 ok 并写入商品（空数组合法，页面展示空态）；失败置 failed 并清空商品（不展示硬编码）。
+   */
+  private async refreshStore(): Promise<void> {
+    const key: string = this.accountKey();
+    this.storeAccountKey = key;
+    const seq: number = ++this.storeSeq;
+    if (!this.store.isLogged()) {
+      this.storeState = 'guest';
+      this.storeItems = [];
+      return;
+    }
+    this.storeState = 'loading';
+    this.storeItems = [];
+    const res: BeatPointsStoreResult = await BeatMembershipPoints.fetchStore();
+    if (seq !== this.storeSeq || key !== this.storeAccountKey || key !== this.accountKey() || !this.plansAlive) {
+      return;
+    }
+    if (res.ok) {
+      this.storeState = 'ok';
+      this.storeItems = res.items;
+    } else {
+      this.storeState = 'failed';
+      this.storeItems = [];
+    }
   }
 
   // ==================== 配色 ====================
@@ -531,29 +714,68 @@ struct MembershipPage {
     });
   }
 
+  /**
+   * 每日签到（后端）：
+   * - 游客提示先登录、不请求；
+   * - checkinBusy 防重复；已签到不请求，仅提示；
+   * - 成功按响应更新已签到/连续天数/可用积分（balance - frozen，允许负数），弹出签到成功窗口
+   *   （积分 = dailyPoints + milestonePoints、余额 = balance、连续次数 = cycleDay），
+   *   并静默重拉第一页流水覆盖（失败保留签到结果并记日志）；
+   * - 失败 toast（errMsg 优先）且状态不变；恢复按钮。
+   */
   private async doCheckIn(): Promise<void> {
-    const st: string = this.currentState();
-    if (st === 'guest') {
+    if (!this.store.isLogged()) {
       this.toast('请先登录后再进行每日签到');
+      return;
+    }
+    if (this.checkinBusy) {
       return;
     }
     if (this.checkedIn) {
       this.toast('今日已签到，明天继续保持连续记录');
       return;
     }
-    const res: BeatCheckInResult = await BeatMembership.checkIn(this.data, this.isMemberState());
-    this.applyData(this.data);
-    this.toast(res.message);
-  }
-
-  private async doRedeem(days: number, cost: number): Promise<void> {
-    if (this.currentState() === 'guest') {
-      this.toast('请先登录后兑换会员时长');
+    const key: string = this.accountKey();
+    this.checkinBusy = true;
+    const res: BeatPointsCheckInResult = await BeatMembershipPoints.checkIn(BeatMembership.todayYmd());
+    if (!this.plansAlive) {
       return;
     }
-    const res: BeatRedeemResult = await BeatMembership.redeem(this.data, days, cost);
-    this.applyData(this.data);
-    this.toast(res.message);
+    if (key !== this.accountKey()) {
+      // 账号已切换：由账号刷新流程重置签到中状态，丢弃旧账号响应
+      return;
+    }
+    this.checkinBusy = false;
+    if (res.ok) {
+      this.checkedIn = true;
+      this.streakDays = res.cycleDay;
+      this.availablePoints = res.balance - this.frozenPoints;
+      this.checkinDialogPoints = res.dailyPoints + res.milestonePoints;
+      this.checkinDialogBalance = res.balance;
+      this.checkinDialogCycleDay = res.cycleDay;
+      this.checkinDialogShow = true;
+      this.refreshPointsAfterCheckIn();
+    } else {
+      const msg: string = res.errMsg.length > 0 ? res.errMsg : '签到失败，请稍后重试';
+      this.toast(msg);
+    }
+  }
+
+  /**
+   * 积分商城商品点击占位提示：
+   * - 游客提示先登录；已拥有皮肤提示“已拥有该皮肤”；其余提示“兑换功能暂未开放”；
+   * - 不发起兑换请求、不修改本地积分/会员数据（兑换接口本期不接入）。
+   */
+  private doRedeemProduct(item: BeatStoreProduct): void {
+    if (!this.store.isLogged()) {
+      this.toast('请先登录后兑换商品');
+      return;
+    }
+    if (item.owned) {
+      this.toast('已拥有该皮肤');
+      return;
+    }
+    this.toast('兑换功能暂未开放');
   }
 
   private async setReminder(key: string, value: boolean): Promise<void> {
@@ -662,8 +884,14 @@ struct MembershipPage {
   }
 
   private checkinRewardText(): string {
+    if (this.checkinBusy) {
+      return '签到中...';
+    }
     if (this.checkedIn) {
       return '今日已签到';
+    }
+    if (this.pointsState === 'guest') {
+      return '签到';
     }
     return this.isMemberState() ? '签到 +6分' : '签到 +5分';
   }
@@ -710,7 +938,7 @@ struct MembershipPage {
       .justifyContent(FlexAlign.Center)
       .shadow({ radius: 6, color: 'rgba(15,23,42,0.08)', offsetY: 1 })
       .onClick(() => {
-        this.pointsShow = true;
+        this.openPointsDetail();
       })
     }
     .width('100%')
@@ -1192,38 +1420,192 @@ struct MembershipPage {
   }
 
   @Builder
-  redeemCard(title: string, costText: string, days: number, cost: number) {
+  storeCard(item: BeatStoreProduct) {
     Column({ space: 10 }) {
-      Column({ space: 2 }) {
-        Text(title)
+      Column({ space: 4 }) {
+        Text(item.name)
           .fontSize(14)
           .fontWeight(FontWeight.Medium)
           .fontColor(BeatTheme.TEXT)
-        Text(costText)
-          .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor(this.primary())
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+        Row({ space: 6 }) {
+          Text(item.pointsCost.toString() + ' 积分')
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.primary())
+          if (item.type === 'UI_SKIN') {
+            Text('UI皮肤')
+              .fontSize(12)
+              .fontColor(BeatTheme.TEXT2)
+          }
+          if (item.isMembership && item.durationDays > 0) {
+            Text(item.durationDays.toString() + ' 天')
+              .fontSize(12)
+              .fontColor(BeatTheme.TEXT2)
+          }
+          if (item.owned) {
+            Text('已拥有')
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(BeatTheme.TEXT2)
+              .padding({ left: 6, right: 6, top: 1, bottom: 1 })
+              .borderRadius(8)
+              .backgroundColor(this.primarySoft())
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
       }
       .alignItems(HorizontalAlign.Start)
       .width('100%')
-      Button('立即兑换')
+      Button(item.owned ? '已拥有' : '立即兑换')
         .width('100%')
         .height(30)
         .fontSize(12)
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.primary())
-        .backgroundColor('#FFFFFF')
+        .fontColor(item.owned ? BeatTheme.TEXT2 : this.primary())
+        .backgroundColor(item.owned ? this.wellBg() : '#FFFFFF')
         .borderRadius(15)
-        .shadow({ radius: 4, color: 'rgba(15,23,42,0.08)', offsetY: 1 })
+        .shadow({
+          radius: 4,
+          color: item.owned ? 'rgba(0,0,0,0)' : 'rgba(15,23,42,0.08)',
+          offsetY: 1
+        })
+        .enabled(!item.owned)
+        .opacity(item.owned ? 0.6 : 1)
         .onClick(() => {
-          this.doRedeem(days, cost);
+          this.doRedeemProduct(item);
         })
     }
-    .layoutWeight(1)
+    .width('48%')
     .padding(12)
     .backgroundColor(this.wellBg())
     .borderRadius(14)
     .alignItems(HorizontalAlign.Start)
+    .margin({ bottom: 10 })
+  }
+
+  @Builder
+  storeSection() {
+    Column({ space: 12 }) {
+      Text('积分商城')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(BeatTheme.TEXT)
+        .width('100%')
+      if (this.storeState === 'guest') {
+        Text('登录后查看积分商城')
+          .fontSize(13)
+          .fontColor(BeatTheme.TEXT2)
+          .width('100%')
+          .textAlign(TextAlign.Center)
+          .padding({ top: 16, bottom: 16 })
+          .backgroundColor(this.wellBg())
+          .borderRadius(14)
+      } else if (this.storeState === 'loading') {
+        Row({ space: 10 }) {
+          LoadingProgress()
+            .width(20)
+            .height(20)
+            .color(this.primary())
+          Text('正在加载积分商城...')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+            .layoutWeight(1)
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 16, bottom: 16 })
+        .backgroundColor(this.wellBg())
+        .borderRadius(16)
+        .alignItems(VerticalAlign.Center)
+      } else if (this.storeState === 'failed') {
+        Column({ space: 10 }) {
+          Text('积分商城加载失败')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+          Text('重试')
+            .fontSize(13)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.primary())
+            .padding({ left: 18, right: 18, top: 6, bottom: 6 })
+            .borderRadius(15)
+            .backgroundColor(BeatTheme.CARD)
+            .shadow({ radius: 4, color: 'rgba(15,23,42,0.08)', offsetY: 1 })
+            .onClick(() => {
+              this.refreshStore();
+            })
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 18, bottom: 18 })
+        .backgroundColor(this.wellBg())
+        .borderRadius(16)
+        .alignItems(HorizontalAlign.Center)
+      } else if (this.storeItems.length === 0) {
+        Text('暂无可兑换商品')
+          .fontSize(13)
+          .fontColor(BeatTheme.TEXT2)
+          .width('100%')
+          .textAlign(TextAlign.Center)
+          .padding({ top: 20, bottom: 20 })
+      } else {
+        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
+          ForEach(this.storeItems, (item: BeatStoreProduct) => {
+            this.storeCard(item)
+          }, (item: BeatStoreProduct) => item.productCode + '-' + (item.owned ? '1' : '0'))
+        }
+        .width('100%')
+      }
+    }
+    .width('100%')
+    .padding({ top: 12 })
+    .border({ width: { top: 1 }, color: this.dividerColor() })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  pointsLoadingView() {
+    Row({ space: 10 }) {
+      LoadingProgress()
+        .width(20)
+        .height(20)
+        .color(this.primary())
+      Text('正在查询积分数据...')
+        .fontSize(13)
+        .fontColor(BeatTheme.TEXT2)
+        .layoutWeight(1)
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 16, bottom: 16 })
+    .backgroundColor(this.wellBg())
+    .borderRadius(16)
+    .alignItems(VerticalAlign.Center)
+  }
+
+  @Builder
+  pointsFailedView() {
+    Column({ space: 10 }) {
+      Text('积分数据获取失败')
+        .fontSize(13)
+        .fontColor(BeatTheme.TEXT2)
+      Text('重试')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.primary())
+        .padding({ left: 18, right: 18, top: 6, bottom: 6 })
+        .borderRadius(15)
+        .backgroundColor(BeatTheme.CARD)
+        .shadow({ radius: 4, color: 'rgba(15,23,42,0.08)', offsetY: 1 })
+        .onClick(() => {
+          this.refreshPointsFirstPage();
+        })
+    }
+    .width('100%')
+    .padding({ left: 14, right: 14, top: 18, bottom: 18 })
+    .backgroundColor(this.wellBg())
+    .borderRadius(16)
+    .alignItems(HorizontalAlign.Center)
   }
 
   @Builder
@@ -1245,123 +1627,113 @@ struct MembershipPage {
             .height(16)
         }
         .onClick(() => {
-          this.pointsShow = true;
+          this.openPointsDetail();
         })
       }
       .width('100%')
 
-      Row() {
-        Row({ space: 20 }) {
-          Column({ space: 1 }) {
-            Text('可用积分')
-              .fontSize(12)
-              .fontColor(BeatTheme.TEXT2)
-            Text(this.availablePoints.toString())
-              .fontSize(24)
-              .fontWeight(FontWeight.Bold)
-              .fontColor(this.primary())
-          }
-          .alignItems(HorizontalAlign.Start)
-          if (this.frozenPoints > 0 && this.currentState() !== 'guest') {
+      if (this.pointsState === 'loading') {
+        this.pointsLoadingView()
+      } else if (this.pointsState === 'failed') {
+        this.pointsFailedView()
+      } else {
+        Row() {
+          Row({ space: 20 }) {
             Column({ space: 1 }) {
-              Text('冻结积分')
+              Text('可用积分')
                 .fontSize(12)
                 .fontColor(BeatTheme.TEXT2)
-              Text(this.frozenPoints.toString())
-                .fontSize(18)
+              Text(this.availablePoints.toString())
+                .fontSize(24)
                 .fontWeight(FontWeight.Bold)
-                .fontColor(this.amberColor())
+                .fontColor(this.primary())
             }
             .alignItems(HorizontalAlign.Start)
-            .padding({ left: 16 })
-            .border({ width: { left: 1 }, color: BeatTheme.BORDER })
+            if (this.frozenPoints > 0 && this.pointsState !== 'guest') {
+              Column({ space: 1 }) {
+                Text('冻结积分')
+                  .fontSize(12)
+                  .fontColor(BeatTheme.TEXT2)
+                Text(this.frozenPoints.toString())
+                  .fontSize(18)
+                  .fontWeight(FontWeight.Bold)
+                  .fontColor(this.amberColor())
+              }
+              .alignItems(HorizontalAlign.Start)
+              .padding({ left: 16 })
+              .border({ width: { left: 1 }, color: BeatTheme.BORDER })
+            }
           }
-        }
-        .alignItems(VerticalAlign.Center)
-        Blank()
-        Row({ space: 5 }) {
-          Image(this.checkinIcon())
-            .width(17)
-            .height(17)
-          Text(this.checkinRewardText())
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.checkedIn ? this.primary() : '#FFFFFF')
-        }
-        .height(36)
-        .padding({ left: 14, right: 14 })
-        .borderRadius(18)
-        .backgroundColor(this.checkedIn ? this.primarySoft() : this.primary())
-        .shadow({
-          radius: 12,
-          color: this.checkedIn ? 'rgba(0,0,0,0)' : 'rgba(59,85,230,0.28)',
-          offsetY: 4
-        })
-        .onClick(() => {
-          this.doCheckIn();
-        })
-      }
-      .width('100%')
-      .padding(14)
-      .backgroundColor(this.wellBg())
-      .borderRadius(16)
-
-      Column({ space: 8 }) {
-        Row() {
-          Text('30天连续签到进度')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(BeatTheme.TEXT)
+          .alignItems(VerticalAlign.Center)
           Blank()
-          Text('已连续 ' + this.streakDays.toString() + ' / 30 天')
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.primary())
+          Row({ space: 5 }) {
+            Image(this.checkinIcon())
+              .width(17)
+              .height(17)
+            Text(this.checkinRewardText())
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.checkedIn ? this.primary() : '#FFFFFF')
+          }
+          .height(36)
+          .padding({ left: 14, right: 14 })
+          .borderRadius(18)
+          .backgroundColor(this.checkedIn ? this.primarySoft() : this.primary())
+          .shadow({
+            radius: 12,
+            color: this.checkedIn ? 'rgba(0,0,0,0)' : 'rgba(59,85,230,0.28)',
+            offsetY: 4
+          })
+          .enabled(!this.checkinBusy)
+          .opacity(this.checkinBusy ? 0.6 : 1)
+          .onClick(() => {
+            this.doCheckIn();
+          })
         }
         .width('100%')
-        Row() {
-          Row()
-            .width(this.streakPercentText())
-            .height(8)
-            .borderRadius(4)
-            .backgroundColor(this.primary())
-        }
-        .width('100%')
-        .height(8)
-        .borderRadius(4)
+        .padding(14)
         .backgroundColor(this.wellBg())
-        .clip(true)
-        Row({ space: 8 }) {
-          this.milestone('第7天', '另加 10 分', this.streakDays >= 7)
-          this.milestone('第15天', '另加 20 分', this.streakDays >= 15)
-          this.milestone('第30天', '另加 30 分', this.streakDays >= 30)
-        }
-        .width('100%')
-        Text('每天签到得5分（会员6分）；购买会员每实付1元得20积分')
-          .fontSize(11)
-          .fontColor(BeatTheme.TEXT2)
-          .width('100%')
-      }
-      .width('100%')
+        .borderRadius(16)
 
-      if (!this.isLifetimeState()) {
-        Column({ space: 10 }) {
-          Text('积分兑换会员时长')
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(BeatTheme.TEXT)
-            .width('100%')
-          Row({ space: 10 }) {
-            this.redeemCard('1天会员', '300 积分', 1, 300)
-            this.redeemCard('7天会员', '700 积分', 7, 700)
+        Column({ space: 8 }) {
+          Row() {
+            Text('30天连续签到进度')
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(BeatTheme.TEXT)
+            Blank()
+            Text('已连续 ' + this.streakDays.toString() + ' / 30 天')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.primary())
           }
           .width('100%')
+          Row() {
+            Row()
+              .width(this.streakPercentText())
+              .height(8)
+              .borderRadius(4)
+              .backgroundColor(this.primary())
+          }
+          .width('100%')
+          .height(8)
+          .borderRadius(4)
+          .backgroundColor(this.wellBg())
+          .clip(true)
+          Row({ space: 8 }) {
+            this.milestone('第7天', '另加 10 分', this.streakDays >= 7)
+            this.milestone('第15天', '另加 20 分', this.streakDays >= 15)
+            this.milestone('第30天', '另加 30 分', this.streakDays >= 30)
+          }
+          .width('100%')
+          Text('每天签到得5分（会员6分）；购买会员每实付1元得20积分')
+            .fontSize(11)
+            .fontColor(BeatTheme.TEXT2)
+            .width('100%')
         }
         .width('100%')
-        .padding({ top: 12 })
-        .border({ width: { top: 1 }, color: this.dividerColor() })
-        .alignItems(HorizontalAlign.Start)
       }
+      this.storeSection()
     }
     .width('100%')
     .padding(16)
@@ -1563,6 +1935,22 @@ struct MembershipPage {
           .constraintSize({ maxHeight: 320 })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
+          if (this.pointsHasNext) {
+            Button(this.pointsLoadingMore ? '加载中...' : '加载更多')
+              .width('100%')
+              .height(38)
+              .fontSize(13)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.primary())
+              .backgroundColor(this.wellBg())
+              .borderRadius(19)
+              .enabled(!this.pointsLoadingMore)
+              .opacity(this.pointsLoadingMore ? 0.6 : 1)
+              .margin({ top: 10 })
+              .onClick(() => {
+                this.loadMorePoints();
+              })
+          }
         }
       }
       .width('100%')
@@ -1635,6 +2023,18 @@ struct MembershipPage {
 
       if (this.pointsShow) {
         this.pointsModal()
+      }
+
+      // 签到成功窗口（位于最上层）
+      if (this.checkinDialogShow) {
+        CheckInSuccessDialog({
+          points: this.checkinDialogPoints,
+          balance: this.checkinDialogBalance,
+          cycleDay: this.checkinDialogCycleDay,
+          onConfirm: () => {
+            this.checkinDialogShow = false;
+          }
+        })
       }
     }
     .width('100%')

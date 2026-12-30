@@ -98,6 +98,103 @@ export class BeatRedeemResult {
   message: string = '';
 }
 
+/** 积分流水项（后端归一化） */
+export class BeatPointsRecord {
+  id: string = '';
+  changeType: string = '';
+  pointsDelta: number = 0;
+  balanceAfter: number = 0;
+  description: string = '';
+  createdAt: number = 0;
+}
+
+/** 积分流水分页（后端归一化） */
+export class BeatPointsPage {
+  items: BeatPointsRecord[] = [];
+  page: number = 1;
+  size: number = 20;
+  total: number = 0;
+  hasNext: boolean = false;
+}
+
+/** 积分概览查询结果：归一化后端 GET /api/v3/points */
+export class BeatPointsOverview {
+  ok: boolean = false;
+  balance: number = 0;
+  frozen: number = 0;
+  available: number = 0;
+  checkedInToday: boolean = false;
+  cycleDay: number = 0;
+  records: BeatPointsPage = new BeatPointsPage();
+  errCode: number = 0;
+  errMsg: string = '';
+}
+
+/** 每日签到结果：归一化后端 POST /api/v3/points/check-ins */
+export class BeatPointsCheckInResult {
+  ok: boolean = false;
+  checkinDate: string = '';
+  cycleDay: number = 0;
+  dailyPoints: number = 0;
+  milestonePoints: number = 0;
+  totalPoints: number = 0;
+  balance: number = 0;
+  errCode: number = 0;
+  errMsg: string = '';
+}
+
+/** 积分商城商品（后端归一化）：GET /api/v3/points/store 数组项 */
+export class BeatStoreProduct {
+  /** 商品编码 */
+  productCode: string = '';
+  /** 商品名称（为空时已用 productCode 兜底） */
+  name: string = '';
+  /** 商品类型：MEMBERSHIP_DURATION / UI_SKIN（未知类型原样保留） */
+  type: string = '';
+  /** 积分价格 */
+  pointsCost: number = 0;
+  /** 会员天数（皮肤为 0；负数/非法已归一为 0） */
+  durationDays: number = 0;
+  /** 皮肤标识（非字符串已归一为空串） */
+  skinCode: string = '';
+  /** 当前用户是否已拥有该皮肤（仅 owned===true 时为 true） */
+  owned: boolean = false;
+  /** 是否会员时长商品（type === 'MEMBERSHIP_DURATION'） */
+  isMembership: boolean = false;
+}
+
+/** 积分商城查询结果：归一化后端 GET /api/v3/points/store */
+export class BeatPointsStoreResult {
+  /** 查询是否成功（失败时不展示商品，由页面展示失败态与重试） */
+  ok: boolean = false;
+  /** 商品列表（空数组合法，表示暂无可兑换商品） */
+  items: BeatStoreProduct[] = [];
+  errCode: number = 0;
+  errMsg: string = '';
+
+  constructor(ok: boolean = false, items: BeatStoreProduct[] = [], errCode: number = 0, errMsg: string = '') {
+    this.ok = ok;
+    this.items = items;
+    this.errCode = errCode;
+    this.errMsg = errMsg;
+  }
+}
+
+/** 冷启动自动签到结果：done / already / skipped / failed */
+export class BeatAutoCheckInOutcome {
+  kind: string = '';
+  /** done 时携带签到响应归一化结果 */
+  checkin: BeatPointsCheckInResult | null = null;
+  /** failed 时面向用户的提示文本 */
+  message: string = '';
+
+  constructor(kind: string = '', checkin: BeatPointsCheckInResult | null = null, message: string = '') {
+    this.kind = kind;
+    this.checkin = checkin;
+    this.message = message;
+  }
+}
+
 /** 会员权益查询结果：归一化后端 {active, permanent, expiresAt} */
 export class BeatEntitlementResult {
   /** 查询是否成功（失败时不展示未开通，由页面展示失败态） */

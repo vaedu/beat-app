@@ -14,6 +14,7 @@ import { BeatTheme } from '../utils/BeatTheme';
 import { BeatBreakpoint } from '../utils/BeatBreakpoint';
 import { BeatFmt } from '../utils/BeatFormat';
 import { BeatNotification } from '../model/BeatModels';
+import { BeatAutoCheckInOutcome, BeatPointsCheckInResult } from '../model/BeatMembership';
 import { BeatAuthApi } from '../api/BeatAuthApi';
 import { BeatApiConfig } from '../api/BeatApiConfig';
 import { BeatSync } from '../service/BeatSync';
@@ -26,6 +27,8 @@ import { BeatFxService } from '../service/BeatFxService';
 import { BeatMembershipEntitlement } from '../service/BeatMembershipEntitlement';
 import { BeatCityService } from '../service/BeatCityService';
 import { BeatHolidayService } from '../service/BeatHolidayService';
+import { BeatMembershipPoints } from '../service/BeatMembershipPoints';
+import { CheckInSuccessDialog } from './CheckInSuccessDialog';
 import { TimerTab } from './TimerTab';
 import { CalendarTab } from './CalendarTab';
 import { StatsTab } from './StatsTab';
@@ -83,9 +86,19 @@ struct Index {
   @State tabIdx: number = 0;
   @State motivText: string = '';
   @State motivShow: boolean = false;
-  @State welcomeShow: boolean = false;
+  @State @Watch('onOverlayVisibilityChange') welcomeShow: boolean = false;
   @State welcomeQuote: string = '';
-  @State guideStep: number = 0;
+  @State @Watch('onOverlayVisibilityChange') guideStep: number = 0;
+  /** 签到成功窗口展示状态与展示数据 */
+  @State checkinShow: boolean = false;
+  @State checkinPoints: number = 0;
+  @State checkinBalance: number = 0;
+  @State checkinCycleDay: number = 0;
+  /** 欢迎页/新手引导展示期间签到成功：暂存待展示 */
+  @State checkinPending: boolean = false;
+  private pendingCheckinPoints: number = 0;
+  private pendingCheckinBalance: number = 0;
+  private pendingCheckinCycleDay: number = 0;
   @State notifShow: boolean = false;
   @State notifList: BeatNotification[] = [];
   @State unread: number = 0;
@@ -276,6 +289,10 @@ struct Index {
     // 节假日数据启动预取（API-CFG-01）：免登录游客可用，按年缓存 + 24h 窗口重校验，
     // 失败静默沿用内置 rawfile/holidays.json，不阻塞启动（fire-and-forget）
     BeatHolidayService.prefetch();
+    // 每日首次启动自动签到（已登录且静默登录恢复后；异步执行不阻塞启动）
+    this.runAutoCheckIn().catch((e: object) => {
+      hilog.error(DOMAIN, TAG, 'auto checkin failed: %{public}s', JSON.stringify(e));
+    });
   }
 
   onVersionChange(): void {
@@ -308,6 +325,47 @@ struct Index {
       duration: 2200,
       bottom: this.safeBottom + 92
     });
+  }
+
+  /** 冷启动自动签到：成功立即展示或暂存待展示；失败 toast；已签到/跳过无动作 */
+  private async runAutoCheckIn(): Promise<void> {
+    const outcome: BeatAutoCheckInOutcome = await BeatMembershipPoints.autoCheckInOnLaunch();
+    if (outcome.kind === 'done' && outcome.checkin !== null) {
+      const res: BeatPointsCheckInResult = outcome.checkin;
+      this.pendingCheckinPoints = res.dailyPoints + res.milestonePoints;
+      this.pendingCheckinBalance = res.balance;
+      this.pendingCheckinCycleDay = res.cycleDay;
+      if (this.welcomeShow || this.guideStep > 0) {
+        this.checkinPending = true;
+      } else {
+        this.showCheckinDialog();
+      }
+      return;
+    }
+    if (outcome.kind === 'failed') {
+      this.toast(outcome.message.length > 0 ? outcome.message : '自动签到失败，请稍后重试');
+    }
+  }
+
+  /** 用待展示数据展示签到成功窗口 */
+  private showCheckinDialog(): void {
+    this.checkinPoints = this.pendingCheckinPoints;
+    this.checkinBalance = this.pendingCheckinBalance;
+    this.checkinCycleDay = this.pendingCheckinCycleDay;
+    this.checkinPending = false;
+    this.checkinShow = true;
+  }
+
+  /** 欢迎页/新手引导关闭后：若存在待展示签到成功窗口且无覆盖层则弹出（仅一次） */
+  /** 欢迎页/引导任意方式关闭（按钮、遮罩、手势/返回）后补弹待展示的签到窗口 */
+  onOverlayVisibilityChange(): void {
+    this.maybeShowPendingCheckin();
+  }
+
+  private maybeShowPendingCheckin(): void {
+    if (this.checkinPending && !this.welcomeShow && this.guideStep === 0) {
+      this.showCheckinDialog();
+    }
   }
 
   private async showMotivation(): Promise<void> {
@@ -404,6 +462,7 @@ struct Index {
           .constraintSize({ maxWidth: BeatBreakpoint.dialogMax() })
           .onClick(() => {
             this.welcomeShow = false;
+            this.maybeShowPendingCheckin();
           })
         Text('游客模式 · 数据仅保存在本机')
           .fontSize(12)
@@ -774,6 +833,7 @@ struct Index {
               .onClick(() => {
                 if (this.guideStep >= 3) {
                   this.guideStep = 0;
+                  this.maybeShowPendingCheckin();
                 } else {
                   this.guideStep++;
                 }
@@ -794,6 +854,19 @@ struct Index {
         .backgroundColor('rgba(0,0,0,0.35)')
         .onClick(() => {
           this.guideStep = 0;
+          this.maybeShowPendingCheckin();
+        })
+      }
+
+      // 签到成功窗口（位于最上层）
+      if (this.checkinShow) {
+        CheckInSuccessDialog({
+          points: this.checkinPoints,
+          balance: this.checkinBalance,
+          cycleDay: this.checkinCycleDay,
+          onConfirm: () => {
+            this.checkinShow = false;
+          }
         })
       }
     }
