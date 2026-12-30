@@ -220,6 +220,34 @@ export class BeatEntitlementResult {
   }
 }
 
+/** 积分兑换结果：归一化后端 POST /api/v3/points/redemptions */
+export class BeatRedemptionResult {
+  /** 兑换是否成功 */
+  ok: boolean = false;
+  /** 是否网络类错误（决定幂等键保留复用） */
+  networkError: boolean = false;
+  /** 兑换记录 ID（仅用于界面/日志，不持久化） */
+  redemptionId: string = '';
+  /** 兑换后积分余额 */
+  balance: number = 0;
+  /** 归一化会员权益（原始 membership 缺失时为 null） */
+  membership: BeatEntitlementResult | null = null;
+  errCode: number = 0;
+  errMsg: string = '';
+
+  constructor(ok: boolean = false, networkError: boolean = false, redemptionId: string = '',
+    balance: number = 0, membership: BeatEntitlementResult | null = null,
+    errCode: number = 0, errMsg: string = '') {
+    this.ok = ok;
+    this.networkError = networkError;
+    this.redemptionId = redemptionId;
+    this.balance = balance;
+    this.membership = membership;
+    this.errCode = errCode;
+    this.errMsg = errMsg;
+  }
+}
+
 /** 购买流程结果：disabled / cancelled / failed / delivered / paid / refunded / confirm_failed */
 export class BeatPurchaseOutcome {
   kind: string = '';

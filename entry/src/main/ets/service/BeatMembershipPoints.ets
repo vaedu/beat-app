@@ -9,13 +9,15 @@ import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BeatApiError } from '../api/BeatHttp';
 import { BeatStore } from '../data/BeatStore';
 import { BeatMembership } from './BeatMembership';
+import { BeatMembershipEntitlement } from './BeatMembershipEntitlement';
+import { MembershipStatusData } from '../api/BeatMembershipApi';
 import {
   BeatPointsApi, PointsOverviewData, PointsCheckInData, PointsRecordItem, PointsRecordPage,
-  PointsStoreItem
+  PointsStoreItem, PointsRedemptionData
 } from '../api/BeatPointsApi';
 import {
   BeatPointsEntry, BeatPointsOverview, BeatPointsCheckInResult, BeatPointsRecord, BeatPointsPage,
-  BeatAutoCheckInOutcome, BeatStoreProduct, BeatPointsStoreResult
+  BeatAutoCheckInOutcome, BeatStoreProduct, BeatPointsStoreResult, BeatRedemptionResult
 } from '../model/BeatMembership';
 
 const TAG: string = 'BeatMembershipPoints';
@@ -278,6 +280,53 @@ export class BeatMembershipPoints {
       fail.ok = false;
       fail.errCode = err.code;
       fail.errMsg = err.msg;
+      return fail;
+    }
+  }
+
+  /**
+   * 积分兑换（API-PTS-04）：调用 POST /api/v3/points/redemptions，恒返回结果不抛错。
+   * - 成功：归一化 redemptionId/balance；原始 membership 存在则用权益归一化否则 null；
+   * - 失败：区分网络类错误（本地负错误码/非 BeatApiError，errMsg 固定“网络异常，请稍后重试”）
+   *   与业务错误（errMsg 优先服务端 msg，空则“兑换失败，请稍后重试”），供页面决定幂等键保留/清除。
+   */
+  static async redeem(productCode: string, idempotencyKey: string): Promise<BeatRedemptionResult> {
+    try {
+      const data: PointsRedemptionData = await BeatPointsApi.redeem(productCode, idempotencyKey);
+      const out: BeatRedemptionResult = new BeatRedemptionResult();
+      out.ok = true;
+      out.redemptionId = BeatMembershipPoints.strOf(data.redemptionId);
+      out.balance = BeatMembershipPoints.numOf(data.balance);
+      const rawMembership: MembershipStatusData | null | undefined = data.membership;
+      if (rawMembership !== null && rawMembership !== undefined) {
+        out.membership = BeatMembershipEntitlement.normalize(rawMembership);
+      } else {
+        out.membership = null;
+      }
+      hilog.info(DOMAIN, TAG,
+        '积分兑换成功：productCode=%{public}s redemptionId=%{public}s balance=%{public}d',
+        productCode, out.redemptionId, out.balance);
+      return out;
+    } catch (e) {
+      let code: number = -1;
+      let serverMsg: string = '';
+      if (e instanceof BeatApiError) {
+        code = e.code;
+        serverMsg = e.msg;
+      }
+      const networkError: boolean = !(e instanceof BeatApiError) || code < 0;
+      const fail: BeatRedemptionResult = new BeatRedemptionResult();
+      fail.ok = false;
+      fail.networkError = networkError;
+      fail.errCode = code;
+      if (networkError) {
+        fail.errMsg = '网络异常，请稍后重试';
+      } else {
+        fail.errMsg = serverMsg.length > 0 ? serverMsg : '兑换失败，请稍后重试';
+      }
+      hilog.warn(DOMAIN, TAG,
+        '积分兑换失败：productCode=%{public}s code=%{public}d network=%{public}s msg=%{public}s',
+        productCode, code, String(networkError), fail.errMsg);
       return fail;
     }
   }

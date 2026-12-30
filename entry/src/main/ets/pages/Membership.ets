@@ -5,6 +5,7 @@
  * 底部固定开通按钮与积分明细弹层；支持状态预览切换各交互态
  */
 import { router } from '@kit.ArkUI';
+import { util } from '@kit.ArkTS';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BeatStore } from '../data/BeatStore';
@@ -21,7 +22,7 @@ import { CheckInSuccessDialog } from './CheckInSuccessDialog';
 import {
   BeatMembershipData, BeatPointsEntry, BeatPlanItem, BeatPlansResult,
   BeatEntitlementResult, BeatPurchaseOutcome, BeatPointsOverview, BeatPointsCheckInResult,
-  BeatStoreProduct, BeatPointsStoreResult
+  BeatStoreProduct, BeatPointsStoreResult, BeatRedemptionResult
 } from '../model/BeatMembership';
 
 const BEAT_PRIMARY: string = '#3B55E6';
@@ -75,6 +76,13 @@ struct MembershipPage {
   @State checkinDialogPoints: number = 0;
   @State checkinDialogBalance: number = 0;
   @State checkinDialogCycleDay: number = 0;
+  /** 积分兑换：当前兑换中的商品编码（空串表示空闲，非空禁用全部兑换按钮） */
+  @State redeemBusyCode: string = '';
+  /** 积分兑换确认弹窗展示状态与目标商品 */
+  @State redeemConfirmShow: boolean = false;
+  @State redeemTargetCode: string = '';
+  @State redeemTargetName: string = '';
+  @State redeemTargetCost: number = 0;
   @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
   @StorageLink('beatDark') darkTheme: boolean = false;
   @StorageLink('beatSafeTop') safeTop: number = 0;
@@ -94,6 +102,10 @@ struct MembershipPage {
   /** 积分商城请求序号与发起时账号标识：防旧账号晚到响应串号 */
   private storeSeq: number = 0;
   private storeAccountKey: string = '';
+  /** 积分兑换：幂等键（同商品网络异常重试复用）与请求序号 */
+  private redeemKeyProductCode: string = '';
+  private redeemKeyValue: string = '';
+  private redeemSeq: number = 0;
 
   aboutToAppear(): void {
     this.plansAlive = true;
@@ -122,6 +134,7 @@ struct MembershipPage {
     this.refreshData();
     // 仅账号标识变化（登录/退出/切换账号）时重新查询权益、积分与商城，避免本地保存触发重复请求
     if (this.accountKey() !== this.entAccountKey) {
+      this.resetRedeemState();
       this.refreshEntitlement();
       this.refreshPointsFirstPage();
       this.refreshStore();
@@ -214,6 +227,7 @@ struct MembershipPage {
         this.syncAccount();
         this.refreshData();
         if (this.accountKey() !== this.entAccountKey) {
+          this.resetRedeemState();
           this.refreshEntitlement();
           this.refreshPointsFirstPage();
           this.refreshStore();
@@ -374,6 +388,7 @@ struct MembershipPage {
     this.storeAccountKey = key;
     const seq: number = ++this.storeSeq;
     if (!this.store.isLogged()) {
+      this.resetRedeemState();
       this.storeState = 'guest';
       this.storeItems = [];
       return;
@@ -761,21 +776,234 @@ struct MembershipPage {
     }
   }
 
+  /** 会员权益状态已知且为终身会员（权益已成功加载且为终身） */
+  private isKnownLifetime(): boolean {
+    return this.entState === 'ok' && this.entPermanent;
+  }
+
   /**
-   * 积分商城商品点击占位提示：
-   * - 游客提示先登录；已拥有皮肤提示“已拥有该皮肤”；其余提示“兑换功能暂未开放”；
-   * - 不发起兑换请求、不修改本地积分/会员数据（兑换接口本期不接入）。
+   * 积分商城可见商品：
+   * 终身会员直接隐藏全部会员时长商品（按 isMembership 过滤，后端以后新增的会员商品也不显示），
+   * 仅保留皮肤等非会员商品；非终身会员展示后端返回的全部商品。
+   */
+  private visibleStoreItems(): BeatStoreProduct[] {
+    if (!this.isKnownLifetime()) {
+      return this.storeItems;
+    }
+    const out: BeatStoreProduct[] = [];
+    for (let i = 0; i < this.storeItems.length; i++) {
+      if (!this.storeItems[i].isMembership) {
+        out.push(this.storeItems[i]);
+      }
+    }
+    return out;
+  }
+
+  /** 商城卡片按钮文案（优先级：兑换中 / 已拥有 / 终身会员 / 积分不足 / 立即兑换） */
+  private storeButtonLabel(item: BeatStoreProduct): string {
+    if (this.redeemBusyCode === item.productCode) {
+      return '兑换中...';
+    }
+    if (item.owned) {
+      return '已拥有';
+    }
+    if (item.isMembership && this.isKnownLifetime()) {
+      return '终身会员无需兑换';
+    }
+    if (this.pointsState === 'ok' && this.availablePoints < item.pointsCost) {
+      return '积分不足';
+    }
+    return '立即兑换';
+  }
+
+  /** 商城卡片按钮是否可用：有兑换在途、已拥有、终身会员会员商品、积分不足（仅状态已知时）均禁用 */
+  private storeButtonEnabled(item: BeatStoreProduct): boolean {
+    if (this.redeemBusyCode.length > 0) {
+      return false;
+    }
+    if (item.owned) {
+      return false;
+    }
+    if (item.isMembership && this.isKnownLifetime()) {
+      return false;
+    }
+    if (this.pointsState === 'ok' && this.availablePoints < item.pointsCost) {
+      return false;
+    }
+    return true;
+  }
+
+  private storeButtonFg(item: BeatStoreProduct): string {
+    if (this.storeButtonLabel(item) === '积分不足') {
+      return this.dangerColor();
+    }
+    return this.storeButtonEnabled(item) ? this.primary() : BeatTheme.TEXT2;
+  }
+
+  private storeButtonBg(item: BeatStoreProduct): string {
+    if (this.storeButtonLabel(item) === '积分不足') {
+      return this.dangerSoft();
+    }
+    return this.storeButtonEnabled(item) ? '#FFFFFF' : this.wellBg();
+  }
+
+  private storeButtonShadowColor(item: BeatStoreProduct): string {
+    return this.storeButtonEnabled(item) ? 'rgba(15,23,42,0.08)' : 'rgba(0,0,0,0)';
+  }
+
+  private storeButtonOpacity(item: BeatStoreProduct): number {
+    if (this.storeButtonLabel(item) === '积分不足') {
+      return 1;
+    }
+    return this.storeButtonEnabled(item) ? 1 : 0.6;
+  }
+
+  /**
+   * 积分商城商品点击：
+   * - 游客提示先登录后兑换商品、不打开确认弹窗；
+   * - 按钮禁用（兑换在途/已拥有/终身会员/积分不足）不打开弹窗、不请求；
+   * - 可兑换商品写入目标并弹出确认弹窗。
    */
   private doRedeemProduct(item: BeatStoreProduct): void {
     if (!this.store.isLogged()) {
       this.toast('请先登录后兑换商品');
       return;
     }
-    if (item.owned) {
-      this.toast('已拥有该皮肤');
+    if (!this.storeButtonEnabled(item)) {
       return;
     }
-    this.toast('兑换功能暂未开放');
+    this.redeemTargetCode = item.productCode;
+    this.redeemTargetName = item.name;
+    this.redeemTargetCost = item.pointsCost;
+    this.redeemConfirmShow = true;
+  }
+
+  /** 关闭确认弹窗（取消/遮罩点击） */
+  private closeRedeemConfirm(): void {
+    this.redeemConfirmShow = false;
+  }
+
+  /** 确认弹窗当前可用积分文案：积分已加载显示数值，否则 “--” */
+  private redeemAvailableText(): string {
+    return this.pointsState === 'ok' ? this.availablePoints.toString() : '--';
+  }
+
+  /** 确认兑换：关闭弹窗并触发兑换请求 */
+  private confirmRedeem(): void {
+    this.closeRedeemConfirm();
+    this.executeRedeem(this.redeemTargetCode, this.redeemTargetName, this.redeemTargetCost);
+  }
+
+  /** 清除当前幂等键（明确成功/业务错误后下次使用新 key） */
+  private clearRedeemKey(): void {
+    this.redeemKeyProductCode = '';
+    this.redeemKeyValue = '';
+  }
+
+  /** 重置兑换相关状态：关闭确认弹窗、清空目标/忙状态/幂等键并递增序号作废在途响应 */
+  private resetRedeemState(): void {
+    this.redeemConfirmShow = false;
+    this.redeemTargetCode = '';
+    this.redeemTargetName = '';
+    this.redeemTargetCost = 0;
+    this.redeemBusyCode = '';
+    this.redeemKeyProductCode = '';
+    this.redeemKeyValue = '';
+    this.redeemSeq++;
+  }
+
+  /**
+   * 发起积分兑换（API-PTS-04）：
+   * - 游客提示先登录、不请求；兑换在途时忽略（同一时刻仅允许一个请求）；
+   * - 幂等键：同商品且已有键则复用（网络异常后重试），否则用 UUID 生成并保存；
+   * - 响应校验页面存活/请求序号/账号标识，丢弃过期或旧账号响应（不 toast、不改数据）；
+   * - 成功：清除幂等键、toast 成功提示、以返回 membership 即时更新权益、更新可用积分并刷新积分/商城/权益；
+   * - 失败：网络错误保留幂等键并 toast errMsg；业务错误清除幂等键并按错误码映射提示与刷新。
+   */
+  private async executeRedeem(code: string, name: string, cost: number): Promise<void> {
+    if (!this.store.isLogged()) {
+      this.toast('请先登录后兑换商品');
+      return;
+    }
+    if (this.redeemBusyCode.length > 0) {
+      return;
+    }
+    let ikey: string = '';
+    if (this.redeemKeyProductCode === code && this.redeemKeyValue.length > 0) {
+      ikey = this.redeemKeyValue;
+    } else {
+      ikey = util.generateRandomUUID();
+      this.redeemKeyProductCode = code;
+      this.redeemKeyValue = ikey;
+    }
+    this.redeemBusyCode = code;
+    const seq: number = ++this.redeemSeq;
+    const key: string = this.accountKey();
+    const res: BeatRedemptionResult = await BeatMembershipPoints.redeem(code, ikey);
+    if (!this.plansAlive || seq !== this.redeemSeq || key !== this.accountKey()) {
+      return;
+    }
+    this.redeemBusyCode = '';
+    if (res.ok) {
+      this.clearRedeemKey();
+      this.toast('兑换成功：' + name + '，消耗 ' + cost + ' 积分');
+      const mem: BeatEntitlementResult | null = res.membership;
+      if (mem !== null && mem.ok) {
+        this.entState = 'ok';
+        this.entPermanent = mem.permanent;
+        this.entActive = mem.active;
+        this.entExpiresAt = mem.expiresAt;
+        BeatMembershipEntitlement.notifyChanged();
+      }
+      this.availablePoints = res.balance - this.frozenPoints;
+      hilog.info(LOG_DOMAIN, LOG_TAG,
+        '积分兑换成功：productCode=%{public}s redemptionId=%{public}s balance=%{public}d',
+        code, res.redemptionId, res.balance);
+      this.refreshPointsFirstPage();
+      this.refreshStore();
+      this.refreshEntitlement();
+      return;
+    }
+    if (res.networkError) {
+      // 网络异常：保留同商品幂等键以便重试，不自动重试
+      const netMsg: string = res.errMsg.length > 0 ? res.errMsg : '网络异常，请稍后重试';
+      this.toast(netMsg);
+      hilog.warn(LOG_DOMAIN, LOG_TAG,
+        '积分兑换网络异常：productCode=%{public}s code=%{public}d msg=%{public}s',
+        code, res.errCode, netMsg);
+      return;
+    }
+    // 业务错误：清除幂等键（下次使用新 key），按错误码映射提示与刷新
+    this.clearRedeemKey();
+    hilog.warn(LOG_DOMAIN, LOG_TAG,
+      '积分兑换业务失败：productCode=%{public}s code=%{public}d msg=%{public}s',
+      code, res.errCode, res.errMsg);
+    if (res.errCode === 80003) {
+      this.toast('可用积分不足');
+      this.refreshPointsFirstPage();
+      return;
+    }
+    if (res.errCode === 80004) {
+      this.toast('商品不存在或已下架');
+      this.refreshStore();
+      return;
+    }
+    if (res.errCode === 80005) {
+      this.toast('终身会员无需兑换会员');
+      this.refreshEntitlement();
+      return;
+    }
+    if (res.errCode === 80006) {
+      this.toast('已拥有该皮肤');
+      this.refreshStore();
+      return;
+    }
+    if (res.errCode === 10004) {
+      this.toast('操作重复，请稍后重试');
+      return;
+    }
+    const failMsg: string = res.errMsg.length > 0 ? res.errMsg : '兑换失败，请稍后重试';
+    this.toast(failMsg);
   }
 
   private async setReminder(key: string, value: boolean): Promise<void> {
@@ -1460,21 +1688,21 @@ struct MembershipPage {
       }
       .alignItems(HorizontalAlign.Start)
       .width('100%')
-      Button(item.owned ? '已拥有' : '立即兑换')
+      Button(this.storeButtonLabel(item))
         .width('100%')
         .height(30)
         .fontSize(12)
         .fontWeight(FontWeight.Medium)
-        .fontColor(item.owned ? BeatTheme.TEXT2 : this.primary())
-        .backgroundColor(item.owned ? this.wellBg() : '#FFFFFF')
+        .fontColor(this.storeButtonFg(item))
+        .backgroundColor(this.storeButtonBg(item))
         .borderRadius(15)
         .shadow({
           radius: 4,
-          color: item.owned ? 'rgba(0,0,0,0)' : 'rgba(15,23,42,0.08)',
+          color: this.storeButtonShadowColor(item),
           offsetY: 1
         })
-        .enabled(!item.owned)
-        .opacity(item.owned ? 0.6 : 1)
+        .enabled(this.storeButtonEnabled(item))
+        .opacity(this.storeButtonOpacity(item))
         .onClick(() => {
           this.doRedeemProduct(item);
         })
@@ -1542,7 +1770,7 @@ struct MembershipPage {
         .backgroundColor(this.wellBg())
         .borderRadius(16)
         .alignItems(HorizontalAlign.Center)
-      } else if (this.storeItems.length === 0) {
+      } else if (this.visibleStoreItems().length === 0) {
         Text('暂无可兑换商品')
           .fontSize(13)
           .fontColor(BeatTheme.TEXT2)
@@ -1551,7 +1779,7 @@ struct MembershipPage {
           .padding({ top: 20, bottom: 20 })
       } else {
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-          ForEach(this.storeItems, (item: BeatStoreProduct) => {
+          ForEach(this.visibleStoreItems(), (item: BeatStoreProduct) => {
             this.storeCard(item)
           }, (item: BeatStoreProduct) => item.productCode + '-' + (item.owned ? '1' : '0'))
         }
@@ -1969,6 +2197,83 @@ struct MembershipPage {
     })
   }
 
+  @Builder
+  redeemConfirmOverlay() {
+    Column() {
+      Column({ space: 14 }) {
+        Text('确认兑换')
+          .fontSize(17)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(BeatTheme.TEXT)
+          .width('100%')
+          .textAlign(TextAlign.Center)
+        Text(this.redeemTargetName)
+          .fontSize(14)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(BeatTheme.TEXT)
+          .width('100%')
+          .textAlign(TextAlign.Center)
+          .maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+        Column({ space: 6 }) {
+          Text('消耗积分：' + this.redeemTargetCost.toString() + ' 积分')
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT)
+            .width('100%')
+          Text('当前可用积分：' + this.redeemAvailableText())
+            .fontSize(13)
+            .fontColor(BeatTheme.TEXT2)
+            .width('100%')
+        }
+        .width('100%')
+        .padding(12)
+        .backgroundColor(this.wellBg())
+        .borderRadius(12)
+        .alignItems(HorizontalAlign.Start)
+        Row({ space: 12 }) {
+          Button('取消')
+            .layoutWeight(1)
+            .height(42)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(BeatTheme.TEXT)
+            .backgroundColor(this.wellBg())
+            .borderRadius(21)
+            .onClick(() => {
+              this.closeRedeemConfirm();
+            })
+          Button('确认兑换')
+            .layoutWeight(1)
+            .height(42)
+            .fontSize(14)
+            .fontWeight(FontWeight.Medium)
+            .fontColor('#FFFFFF')
+            .backgroundColor(this.primary())
+            .borderRadius(21)
+            .onClick(() => {
+              this.confirmRedeem();
+            })
+        }
+        .width('100%')
+      }
+      .width('84%')
+      .constraintSize({ maxWidth: 340 })
+      .padding(20)
+      .backgroundColor(BeatTheme.CARD)
+      .borderRadius(20)
+      .onClick(() => {
+      })
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+    .backgroundColor('rgba(0,0,0,0.45)')
+    .onClick(() => {
+      this.closeRedeemConfirm();
+    })
+  }
+
   build() {
     Stack() {
       Column() {
@@ -2023,6 +2328,10 @@ struct MembershipPage {
 
       if (this.pointsShow) {
         this.pointsModal()
+      }
+
+      if (this.redeemConfirmShow) {
+        this.redeemConfirmOverlay()
       }
 
       // 签到成功窗口（位于最上层）

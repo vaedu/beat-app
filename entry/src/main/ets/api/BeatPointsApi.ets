@@ -7,6 +7,7 @@
  */
 import { http } from '@kit.NetworkKit';
 import { BeatHttp, BeatApiError } from './BeatHttp';
+import { MembershipStatusData } from './BeatMembershipApi';
 
 /** 积分流水项（后端原始项，id 可选） */
 export class PointsRecordItem {
@@ -86,6 +87,36 @@ export class PointsCheckInBody {
   }
 }
 
+/** 积分兑换请求体（POST /api/v3/points/redemptions） */
+export class PointsRedemptionBody {
+  /** 商品编码（≤64） */
+  productCode: string = '';
+  /** 幂等键（≤64，UUID） */
+  idempotencyKey: string = '';
+
+  constructor(productCode: string, idempotencyKey: string) {
+    this.productCode = productCode;
+    this.idempotencyKey = idempotencyKey;
+  }
+}
+
+/** 积分兑换结果 data（POST /api/v3/points/redemptions） */
+export class PointsRedemptionData {
+  /** 兑换记录 ID（仅用于界面/日志，不持久化） */
+  redemptionId: string = '';
+  /** 兑换后积分余额 */
+  balance: number = 0;
+  /** 兑换后的会员权益状态（原始模型，由服务归一化） */
+  membership: MembershipStatusData = new MembershipStatusData();
+}
+
+/** 积分兑换响应包装 */
+class PointsRedemptionEnvelope {
+  code: number = -1;
+  message: string = '';
+  data: PointsRedemptionData | null = null;
+}
+
 /** 积分概览响应包装 */
 class PointsOverviewEnvelope {
   code: number = -1;
@@ -160,6 +191,25 @@ export class BeatPointsApi {
     }
     if (env.data === null || env.data === undefined) {
       throw new BeatApiError(-37, '积分商城数据为空', 200);
+    }
+    return env.data;
+  }
+
+  /**
+   * 积分兑换（需登录）：
+   * - POST /api/v3/points/redemptions，请求体 { productCode, idempotencyKey }；
+   * - code !== 0 或 data 为空抛 BeatApiError，由积分服务归一为失败结果。
+   */
+  static async redeem(productCode: string, idempotencyKey: string): Promise<PointsRedemptionData> {
+    const body: PointsRedemptionBody = new PointsRedemptionBody(productCode, idempotencyKey);
+    const text: string = await BeatHttp.send(http.RequestMethod.POST,
+      '/points/redemptions', JSON.stringify(body), true, null, '/api/v3');
+    const env: PointsRedemptionEnvelope = JSON.parse(text) as PointsRedemptionEnvelope;
+    if (env.code !== 0) {
+      throw new BeatApiError(env.code, env.message, 200);
+    }
+    if (env.data === null || env.data === undefined) {
+      throw new BeatApiError(-38, '兑换结果数据为空', 200);
     }
     return env.data;
   }
