@@ -102,6 +102,8 @@ struct MembershipPage {
   /** 积分商城请求序号与发起时账号标识：防旧账号晚到响应串号 */
   private storeSeq: number = 0;
   private storeAccountKey: string = '';
+  /** 页面是否已展示过（首次 onPageShow 由 aboutToAppear 负责刷新，之后每次回到页面重新请求商城） */
+  private pageShownOnce: boolean = false;
   /** 积分兑换：幂等键（同商品网络异常重试复用）与请求序号 */
   private redeemKeyProductCode: string = '';
   private redeemKeyValue: string = '';
@@ -120,6 +122,15 @@ struct MembershipPage {
   aboutToDisappear(): void {
     this.plansAlive = false;
     this.stopPlansTimer();
+  }
+
+  /** 每次回到会员中心页（含从其他页返回/回到前台）都重新请求商城，避免沿用旧缓存 */
+  onPageShow(): void {
+    if (this.pageShownOnce) {
+      this.refreshStoreSilently();
+    } else {
+      this.pageShownOnce = true;
+    }
   }
 
   private stopPlansTimer(): void {
@@ -403,6 +414,31 @@ struct MembershipPage {
       this.storeState = 'ok';
       this.storeItems = res.items;
     } else {
+      this.storeState = 'failed';
+      this.storeItems = [];
+    }
+  }
+
+  /**
+   * 静默刷新积分商城（不切加载态、不清空当前列表）：
+   * 用于兑换成功后/80006 已拥有/返回页面时重新请求 GET /points/store，刷新拥有状态；
+   * 成功覆盖列表，失败保留当前列表（不影响已有展示）。
+   */
+  private async refreshStoreSilently(): Promise<void> {
+    if (!this.store.isLogged()) {
+      return;
+    }
+    const key: string = this.accountKey();
+    this.storeAccountKey = key;
+    const seq: number = ++this.storeSeq;
+    const res: BeatPointsStoreResult = await BeatMembershipPoints.fetchStore();
+    if (seq !== this.storeSeq || key !== this.storeAccountKey || key !== this.accountKey() || !this.plansAlive) {
+      return;
+    }
+    if (res.ok) {
+      this.storeState = 'ok';
+      this.storeItems = res.items;
+    } else if (this.storeState !== 'ok') {
       this.storeState = 'failed';
       this.storeItems = [];
     }
@@ -781,6 +817,48 @@ struct MembershipPage {
     return this.entState === 'ok' && this.entPermanent;
   }
 
+  /** 皮肤商品且已拥有：仅 skinCode 非空的皮肤商品按 owned 判断；会员时长商品不受 owned 影响可重复兑换 */
+  private isOwnedSkin(item: BeatStoreProduct): boolean {
+    return item.skinCode.length > 0 && item.owned;
+  }
+
+  /** 按商品编码判断是否为皮肤商品（skinCode 非空） */
+  private isSkinProductCode(productCode: string): boolean {
+    for (let i = 0; i < this.storeItems.length; i++) {
+      if (this.storeItems[i].productCode === productCode) {
+        return this.storeItems[i].skinCode.length > 0;
+      }
+    }
+    return false;
+  }
+
+  /** 皮肤兑换成功/已拥有后先行本地标记 owned=true，确保界面立即显示“已拥有”（随后仍会重新请求商城刷新） */
+  private markSkinOwned(productCode: string): void {
+    let changed: boolean = false;
+    const next: BeatStoreProduct[] = [];
+    for (let i = 0; i < this.storeItems.length; i++) {
+      const src: BeatStoreProduct = this.storeItems[i];
+      if (src.productCode === productCode && src.skinCode.length > 0 && !src.owned) {
+        const p: BeatStoreProduct = new BeatStoreProduct();
+        p.productCode = src.productCode;
+        p.name = src.name;
+        p.type = src.type;
+        p.pointsCost = src.pointsCost;
+        p.durationDays = src.durationDays;
+        p.skinCode = src.skinCode;
+        p.owned = true;
+        p.isMembership = src.isMembership;
+        next.push(p);
+        changed = true;
+      } else {
+        next.push(src);
+      }
+    }
+    if (changed) {
+      this.storeItems = next;
+    }
+  }
+
   /**
    * 积分商城可见商品：
    * 终身会员直接隐藏全部会员时长商品（按 isMembership 过滤，后端以后新增的会员商品也不显示），
@@ -799,12 +877,12 @@ struct MembershipPage {
     return out;
   }
 
-  /** 商城卡片按钮文案（优先级：兑换中 / 已拥有 / 终身会员 / 积分不足 / 立即兑换） */
+  /** 商城卡片按钮文案（优先级：兑换中 / 已拥有皮肤 / 终身会员会员商品 / 积分不足 / 立即兑换） */
   private storeButtonLabel(item: BeatStoreProduct): string {
     if (this.redeemBusyCode === item.productCode) {
       return '兑换中...';
     }
-    if (item.owned) {
+    if (this.isOwnedSkin(item)) {
       return '已拥有';
     }
     if (item.isMembership && this.isKnownLifetime()) {
@@ -816,12 +894,12 @@ struct MembershipPage {
     return '立即兑换';
   }
 
-  /** 商城卡片按钮是否可用：有兑换在途、已拥有、终身会员会员商品、积分不足（仅状态已知时）均禁用 */
+  /** 商城卡片按钮是否可用：有兑换在途、已拥有皮肤、终身会员会员商品、积分不足（仅状态已知时）均禁用；会员商品不按 owned 禁用 */
   private storeButtonEnabled(item: BeatStoreProduct): boolean {
     if (this.redeemBusyCode.length > 0) {
       return false;
     }
-    if (item.owned) {
+    if (this.isOwnedSkin(item)) {
       return false;
     }
     if (item.isMembership && this.isKnownLifetime()) {
@@ -837,12 +915,18 @@ struct MembershipPage {
     if (this.storeButtonLabel(item) === '积分不足') {
       return this.dangerColor();
     }
+    if (this.storeButtonLabel(item) === '已拥有') {
+      return BeatTheme.TEXT;
+    }
     return this.storeButtonEnabled(item) ? this.primary() : BeatTheme.TEXT2;
   }
 
   private storeButtonBg(item: BeatStoreProduct): string {
     if (this.storeButtonLabel(item) === '积分不足') {
       return this.dangerSoft();
+    }
+    if (this.storeButtonLabel(item) === '已拥有') {
+      return this.primarySoft();
     }
     return this.storeButtonEnabled(item) ? '#FFFFFF' : this.wellBg();
   }
@@ -853,6 +937,9 @@ struct MembershipPage {
 
   private storeButtonOpacity(item: BeatStoreProduct): number {
     if (this.storeButtonLabel(item) === '积分不足') {
+      return 1;
+    }
+    if (this.storeButtonLabel(item) === '已拥有') {
       return 1;
     }
     return this.storeButtonEnabled(item) ? 1 : 0.6;
@@ -946,6 +1033,10 @@ struct MembershipPage {
     this.redeemBusyCode = '';
     if (res.ok) {
       this.clearRedeemKey();
+      // 皮肤兑换：立即标记已拥有（避免刷新前短暂显示可兑换），并重新请求商城刷新拥有状态
+      if (this.isSkinProductCode(code)) {
+        this.markSkinOwned(code);
+      }
       this.toast('兑换成功：' + name + '，消耗 ' + cost + ' 积分');
       const mem: BeatEntitlementResult | null = res.membership;
       if (mem !== null && mem.ok) {
@@ -959,8 +1050,9 @@ struct MembershipPage {
       hilog.info(LOG_DOMAIN, LOG_TAG,
         '积分兑换成功：productCode=%{public}s redemptionId=%{public}s balance=%{public}d',
         code, res.redemptionId, res.balance);
+      // 重新请求 GET /points 与 GET /points/store，刷新余额、流水与商品拥有状态
       this.refreshPointsFirstPage();
-      this.refreshStore();
+      this.refreshStoreSilently();
       this.refreshEntitlement();
       return;
     }
@@ -985,7 +1077,7 @@ struct MembershipPage {
     }
     if (res.errCode === 80004) {
       this.toast('商品不存在或已下架');
-      this.refreshStore();
+      this.refreshStoreSilently();
       return;
     }
     if (res.errCode === 80005) {
@@ -995,7 +1087,11 @@ struct MembershipPage {
     }
     if (res.errCode === 80006) {
       this.toast('已拥有该皮肤');
-      this.refreshStore();
+      // 已拥有该皮肤：本地先标记已拥有并重新请求商城刷新列表
+      if (this.isSkinProductCode(code)) {
+        this.markSkinOwned(code);
+      }
+      this.refreshStoreSilently();
       return;
     }
     if (res.errCode === 10004) {
@@ -1673,15 +1769,6 @@ struct MembershipPage {
               .fontSize(12)
               .fontColor(BeatTheme.TEXT2)
           }
-          if (item.owned) {
-            Text('已拥有')
-              .fontSize(11)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(BeatTheme.TEXT2)
-              .padding({ left: 6, right: 6, top: 1, bottom: 1 })
-              .borderRadius(8)
-              .backgroundColor(this.primarySoft())
-          }
         }
         .width('100%')
         .alignItems(VerticalAlign.Center)
@@ -1781,7 +1868,8 @@ struct MembershipPage {
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
           ForEach(this.visibleStoreItems(), (item: BeatStoreProduct) => {
             this.storeCard(item)
-          }, (item: BeatStoreProduct) => item.productCode + '-' + (item.owned ? '1' : '0'))
+          }, (item: BeatStoreProduct) => item.productCode + '-' +
+            (item.skinCode.length > 0 && item.owned ? '1' : '0'))
         }
         .width('100%')
       }

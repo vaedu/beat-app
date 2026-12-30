@@ -145,8 +145,9 @@ export class BeatPointsApi {
    * - code !== 0 或 data 为空抛 BeatApiError，由积分服务归一为失败结果。
    */
   static async fetchPoints(page: number, size: number): Promise<PointsOverviewData> {
+    const headers: Record<string, string> = { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' };
     const text: string = await BeatHttp.send(http.RequestMethod.GET,
-      '/points?page=' + page.toString() + '&size=' + size.toString(), null, true, null, '/api/v3');
+      '/points?page=' + page.toString() + '&size=' + size.toString(), null, true, headers, '/api/v3');
     const env: PointsOverviewEnvelope = JSON.parse(text) as PointsOverviewEnvelope;
     if (env.code !== 0) {
       throw new BeatApiError(env.code, env.message, 200);
@@ -183,8 +184,9 @@ export class BeatPointsApi {
    * - 原始数组由积分服务归一化，页面不直接处理脏数据。
    */
   static async fetchStore(): Promise<PointsStoreItem[]> {
+    const headers: Record<string, string> = { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' };
     const text: string = await BeatHttp.send(http.RequestMethod.GET,
-      '/points/store', null, true, null, '/api/v3');
+      '/points/store', null, true, headers, '/api/v3');
     const env: PointsStoreEnvelope = JSON.parse(text) as PointsStoreEnvelope;
     if (env.code !== 0) {
       throw new BeatApiError(env.code, env.message, 200);
