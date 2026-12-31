@@ -656,23 +656,21 @@ export struct AccountSheet {
         prevUserId, ownerId, newUserId);
       if (await this.isOwnerConflict(data)) {
         this.enterOwnerMismatch(data, 'switch');
-        BeatAccountGuard.endAccountSwitch();
         return;
       }
       const accountChanged: boolean = prevUserId.length > 0 && newUserId.length > 0 &&
         prevUserId !== newUserId;
       await this.commitLogin(data, true, accountChanged);
-      BeatAccountGuard.endAccountSwitch();
     } catch (e) {
       const err: BeatApiError = e as BeatApiError;
       hilog.info(OWN_DOMAIN, OWN_TAG,
         '切换账号失败/取消，本地数据保持不变：accountId=%{public}s dataOwnerId=%{public}s reason=%{public}d',
         prevUserId, this.store.getLocalDataOwnerId(), err.code);
-      BeatAccountGuard.endAccountSwitch();
       if (err.code !== BeatLocalErr.USER_CANCEL) {
         this.fail(e);
       }
     } finally {
+      BeatAccountGuard.endAccountSwitch();
       this.busy = false;
     }
   }

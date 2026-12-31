@@ -14,6 +14,7 @@ import { BeatReminder } from '../service/BeatReminder';
 import { BeatTheme } from '../utils/BeatTheme';
 import { BeatBreakpoint } from '../utils/BeatBreakpoint';
 import { BeatMembershipEntitlement } from '../service/BeatMembershipEntitlement';
+import { BeatRequestGate } from '../api/BeatRequestGate';
 import { BeatEntitlementResult } from '../model/BeatMembership';
 import { BeatVibro } from '../utils/BeatVibro';
 import { BeatFmt } from '../utils/BeatFormat';
@@ -61,13 +62,15 @@ export struct SettingsSheet {
   @State accNickname: string = '未登录';
   @State accEmoji: string = 'user';
   @State accAvatarUrl: string = '';
-  /** 会员中心入口状态文案 */
+  /** 会员中心入口状态文案与状态（guest/loading/switching/ok/failed） */
   @State memberLabel: string = '未开通';
+  @State memberState: string = 'guest';
   /** 通知授权状态与旧版本检测（TMR-023 提示） */
   @State notifEnabled: boolean = true;
   @State oldDevice: boolean = false;
 
   @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
+  @StorageLink('beatAccountSettledRev') @Watch('onAccountSettled') accountSettledRev: number = 0;
   /** 会员状态刷新信号：会员页成功刷新后自动同步会员入口文案 */
   @StorageLink('beatMembershipRev') @Watch('onMembershipRevChange') membershipRev: number = 0;
   /** 「我的」页展示信号：切到我的 Tab 时自动刷新会员入口文案 */
@@ -100,19 +103,21 @@ export struct SettingsSheet {
     this.pageAlive = false;
   }
 
-  /** 当前账号标识：游客为 guest，已登录为 u:<userId> */
+  /** 当前账号标识：游客为 guest，已登录为 u:<userId>#<authGeneration> */
   private accountKey(): string {
     if (!this.store.isLogged()) {
       return 'guest';
     }
     const acc = this.store.account;
-    return 'u:' + (acc !== null ? acc.userId : '');
+    return 'u:' + (acc !== null ? acc.userId : '') + '#' + BeatRequestGate.currentAuthGeneration();
   }
 
   /**
    * 会员入口文案同步：
    * - 游客/未登录显示“未开通”；
-   * - 已登录查询中/失败显示中性文案“会员中心”；成功显示后端真实状态文案；
+   * - 账号切换/提交门禁期间显示“切换中…”，不发请求；
+   * - 已登录查询中/失败区分状态，失败显示“会员中心”；
+   * - 成功仅有后端 active=false/permanent=false 时才显示“未开通”；
    * - 按请求序号与账号标识校验，丢弃旧账号晚到响应。
    */
   private async syncMembership(): Promise<void> {
@@ -121,14 +126,41 @@ export struct SettingsSheet {
     const seq: number = ++this.entSeq;
     if (!this.store.isLogged()) {
       this.memberLabel = '未开通';
+      this.memberState = 'guest';
       return;
     }
-    this.memberLabel = '会员中心';
+    if (BeatRequestGate.isMembershipQueryBlocked()) {
+      this.memberLabel = '切换中…';
+      this.memberState = 'switching';
+      return;
+    }
+    this.memberLabel = '查询中…';
+    this.memberState = 'loading';
     const res: BeatEntitlementResult = await BeatMembershipEntitlement.fetch();
     if (!this.pageAlive || seq !== this.entSeq || key !== this.accountKey()) {
       return;
     }
-    this.memberLabel = BeatMembershipEntitlement.entryLabel(res);
+    if (res.status === 'gated' || res.status === 'stale') {
+      this.memberLabel = '切换中…';
+      this.memberState = 'switching';
+      return;
+    }
+    if (res.ok) {
+      this.memberState = 'ok';
+      this.memberLabel = BeatMembershipEntitlement.entryLabel(res);
+    } else {
+      this.memberState = 'failed';
+      this.memberLabel = '会员中心';
+    }
+  }
+
+  onAccountSettled(): void {
+    if (!this.pageAlive) {
+      return;
+    }
+    if (this.memberState === 'switching' || this.accountKey() !== this.entAccountKey) {
+      this.syncMembership();
+    }
   }
 
   /** 通知授权状态刷新 + 旧版本设备识别（HarmonyOS 5.1.1(19) 及之前） */

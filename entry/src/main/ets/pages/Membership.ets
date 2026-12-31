@@ -17,6 +17,7 @@ import { BeatMembershipProducts } from '../service/BeatMembershipProducts';
 import { BeatMembershipEntitlement } from '../service/BeatMembershipEntitlement';
 import { BeatMembershipPurchase } from '../service/BeatMembershipPurchase';
 import { BeatAccountGuard } from '../service/BeatAccountGuard';
+import { BeatRequestGate } from '../api/BeatRequestGate';
 import { AccountSheet } from './AccountSheet';
 import { CheckInSuccessDialog } from './CheckInSuccessDialog';
 import {
@@ -84,6 +85,7 @@ struct MembershipPage {
   @State redeemTargetName: string = '';
   @State redeemTargetCost: number = 0;
   @StorageLink('beatVersion') @Watch('onVersionChange') beatVersion: number = 0;
+  @StorageLink('beatAccountSettledRev') @Watch('onAccountSettled') accountSettledRev: number = 0;
   @StorageLink('beatDark') darkTheme: boolean = false;
   @StorageLink('beatSafeTop') safeTop: number = 0;
   @StorageLink('beatSafeBottom') safeBottom: number = 0;
@@ -160,20 +162,28 @@ struct MembershipPage {
     this.avatarEmoji = acc !== null ? acc.avatar : 'user';
   }
 
-  /** 当前账号标识：游客为 guest，已登录为 u:<userId>（用于权益请求防串号/去重） */
+  /** 当前账号标识：游客为 guest，已登录为 u:<userId>#<authGeneration>（用于权益请求防串号/去重） */
   private accountKey(): string {
     if (!this.store.isLogged()) {
       return 'guest';
     }
     const acc = this.store.account;
-    return 'u:' + (acc !== null ? acc.userId : '');
+    return 'u:' + (acc !== null ? acc.userId : '') + '#' + BeatRequestGate.currentAuthGeneration();
+  }
+
+  private clearEntitlementFields(): void {
+    this.entPermanent = false;
+    this.entActive = false;
+    this.entExpiresAt = 0;
   }
 
   /**
    * 刷新会员权益：
    * - 游客不请求接口，置 guest；
-   * - 已登录先置 loading，再调用权益服务；响应返回校验请求序号、账号标识与页面存活，丢弃过期/旧账号结果；
-   * - 成功置 ok 并写入权益字段；失败置 failed（不误判未开通、不沿用本地模拟）。
+   * - 账号切换/提交门禁期间置 switching，不发请求、不显示失败/未开通；
+   * - 已登录先置 loading，再调用统一权益服务；响应返回校验请求序号、账号标识与页面存活；
+   * - gated/stale 保持 switching/stale 语义，不覆盖为失败或真正非会员；
+   * - 成功置 ok 并写入权益字段；失败置 failed。
    */
   private async refreshEntitlement(): Promise<void> {
     const key: string = this.accountKey();
@@ -185,14 +195,22 @@ struct MembershipPage {
     const seq: number = ++this.entSeq;
     if (!this.store.isLogged()) {
       this.entState = 'guest';
-      this.entPermanent = false;
-      this.entActive = false;
-      this.entExpiresAt = 0;
+      this.clearEntitlementFields();
+      return;
+    }
+    if (BeatRequestGate.isMembershipQueryBlocked()) {
+      this.entState = 'switching';
+      this.clearEntitlementFields();
       return;
     }
     this.entState = 'loading';
     const res: BeatEntitlementResult = await BeatMembershipEntitlement.fetch();
     if (seq !== this.entSeq || key !== this.accountKey() || !this.plansAlive) {
+      return;
+    }
+    if (res.status === 'gated' || res.status === 'stale') {
+      this.entState = 'switching';
+      this.clearEntitlementFields();
       return;
     }
     if (res.ok) {
@@ -204,9 +222,16 @@ struct MembershipPage {
       BeatMembershipEntitlement.notifyChanged();
     } else {
       this.entState = 'failed';
-      this.entPermanent = false;
-      this.entActive = false;
-      this.entExpiresAt = 0;
+      this.clearEntitlementFields();
+    }
+  }
+
+  onAccountSettled(): void {
+    if (!this.plansAlive) {
+      return;
+    }
+    if (this.entState === 'switching' || this.accountKey() !== this.entAccountKey) {
+      this.refreshEntitlement();
     }
   }
 
@@ -495,7 +520,7 @@ struct MembershipPage {
     if (this.purchaseState === 'processing') {
       return 'processing';
     }
-    if (this.entState === 'guest' || this.entState === 'loading') {
+    if (this.entState === 'guest' || this.entState === 'loading' || this.entState === 'switching') {
       return 'loading';
     }
     if (this.entState === 'failed') {
@@ -539,6 +564,9 @@ struct MembershipPage {
     const st: string = this.currentState();
     if (st === 'guest') {
       return '未登录';
+    }
+    if (this.entState === 'switching') {
+      return '切换中';
     }
     if (st === 'loading') {
       return '加载中';

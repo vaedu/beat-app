@@ -10,6 +10,7 @@ import { http } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BeatApiConfig } from './BeatApiConfig';
+import { BeatRequestGate } from './BeatRequestGate';
 
 const TAG: string = 'BeatHttp';
 const DOMAIN: number = 0x0001;
@@ -130,6 +131,14 @@ class BeatHttpRespEnvelope {
   message: string = '';
 }
 
+/** 认证请求上下文快照：发起时捕获，响应返回时校验 */
+export class BeatAuthContext {
+  userId: string = '';
+  epoch: number = 0;
+  authGeneration: string = '';
+  accessToken: string = '';
+}
+
 export class BeatHttp {
   private static accessToken: string = '';
   /** 在途请求登记：账号切换时统一取消，避免旧账号请求与新登录并发 */
@@ -167,11 +176,26 @@ export class BeatHttp {
     BeatHttp.accessToken = token;
   }
 
+  /** 完整设置认证会话：Token、userId、authGeneration 同步落地 */
+  static setAuthSession(token: string, userId: string, authGeneration: string): void {
+    BeatHttp.accessToken = token;
+    BeatRequestGate.setAuthIdentity(userId, authGeneration);
+  }
+
   static clearAccessToken(): void {
     BeatHttp.accessToken = '';
   }
 
-  /** 内部临时切换 Token 时的快照（仅用于登录身份解析后恢复，不对外暴露） */
+  static clearAuthSession(): void {
+    BeatHttp.accessToken = '';
+    BeatRequestGate.clearAuthIdentity();
+  }
+
+  static setIdentityOnly(userId: string, authGeneration: string): void {
+    BeatRequestGate.setAuthIdentity(userId, authGeneration);
+  }
+
+  /** 内部临时切换 Token 时的快照（保留兼容，不再用于登录身份解析） */
   static snapshotAccessToken(): string {
     return BeatHttp.accessToken;
   }
@@ -181,13 +205,40 @@ export class BeatHttp {
     return BeatHttp.accessToken.length > 0;
   }
 
-  /** 认证请求头（供 multipart 上传等独立请求复用） */
-  static authHeaders(): Record<string, string> {
+  /** 认证请求上下文：门禁关闭时拒绝发起 */
+  static beginAuthenticatedRequest(): BeatAuthContext {
+    if (BeatRequestGate.isAuthRequestBlocked()) {
+      throw new BeatApiError(BeatLocalErr.CANCELLED, '账号切换/提交中，认证请求已拦截');
+    }
+    const ctx: BeatAuthContext = new BeatAuthContext();
+    ctx.userId = BeatRequestGate.currentAuthUserId();
+    ctx.epoch = BeatRequestGate.currentEpoch();
+    ctx.authGeneration = BeatRequestGate.currentAuthGeneration();
+    ctx.accessToken = BeatHttp.accessToken;
+    return ctx;
+  }
+
+  static authHeadersFor(ctx: BeatAuthContext): Record<string, string> {
     const headers: Record<string, string> = {};
-    if (BeatHttp.accessToken.length > 0) {
-      headers['Authorization'] = 'Bearer ' + BeatHttp.accessToken;
+    if (ctx.accessToken.length > 0) {
+      headers['Authorization'] = 'Bearer ' + ctx.accessToken;
     }
     return headers;
+  }
+
+  static validateAuthenticatedRequest(ctx: BeatAuthContext): void {
+    if (BeatRequestGate.isAuthRequestBlocked() ||
+      BeatRequestGate.currentEpoch() !== ctx.epoch ||
+      BeatRequestGate.currentAuthGeneration() !== ctx.authGeneration ||
+      BeatRequestGate.currentAuthUserId() !== ctx.userId) {
+      throw new BeatApiError(BeatLocalErr.CANCELLED, '账号已切换，认证请求响应作废');
+    }
+  }
+
+  /** 认证请求头（供 multipart 上传等独立请求复用；受统一门禁保护） */
+  static authHeaders(): Record<string, string> {
+    const ctx: BeatAuthContext = BeatHttp.beginAuthenticatedRequest();
+    return BeatHttp.authHeadersFor(ctx);
   }
 
   /** 应用版本请求头值（与统一请求头保持一致） */
@@ -204,13 +255,21 @@ export class BeatHttp {
    */
   static async send(method: http.RequestMethod, path: string, body: string | null,
     needAuth: boolean, extraHeaders: Record<string, string> | null = null,
-    apiPrefix: string = '/api/v1'): Promise<string> {
+    apiPrefix: string = '/api/v1', explicitToken: string | null = null): Promise<string> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json; charset=utf-8',
       'X-App-Version': '1.1.0'
     };
-    if (needAuth && BeatHttp.accessToken.length > 0) {
-      headers['Authorization'] = 'Bearer ' + BeatHttp.accessToken;
+    let authCtx: BeatAuthContext | null = null;
+    if (explicitToken !== null) {
+      if (explicitToken.length > 0) {
+        headers['Authorization'] = 'Bearer ' + explicitToken;
+      }
+    } else if (needAuth) {
+      authCtx = BeatHttp.beginAuthenticatedRequest();
+      if (authCtx.accessToken.length > 0) {
+        headers['Authorization'] = 'Bearer ' + authCtx.accessToken;
+      }
     }
     if (extraHeaders !== null) {
       const keys: string[] = Object.keys(extraHeaders);
@@ -238,6 +297,9 @@ export class BeatHttp {
         expectDataType: http.HttpDataType.STRING
       };
       const resp: http.HttpResponse = await client.request(url, opts);
+      if (authCtx !== null) {
+        BeatHttp.validateAuthenticatedRequest(authCtx);
+      }
       const status: number = resp.responseCode;
       let text: string = '';
       if (typeof resp.result === 'string') {
@@ -270,6 +332,13 @@ export class BeatHttp {
     }
   }
 
+  /** 显式 Token 请求：不读写全局认证状态，不参与 401 自动续期 */
+  static async sendWithExplicitToken(method: http.RequestMethod, path: string, body: string | null,
+    accessToken: string, extraHeaders: Record<string, string> | null = null,
+    apiPrefix: string = '/api/v1'): Promise<string> {
+    return BeatHttp.send(method, path, body, false, extraHeaders, apiPrefix, accessToken);
+  }
+
   /**
    * 原始 GET 请求（用于需要读取响应头/自定义超时/可取消的公开接口）：
    * - 非 2xx 不抛错，返回 status + 响应体文本 + Retry-After 秒数，由调用方先读 body.code；
@@ -283,8 +352,12 @@ export class BeatHttp {
       'Content-Type': 'application/json; charset=utf-8',
       'X-App-Version': '1.1.0'
     };
-    if (needAuth && BeatHttp.accessToken.length > 0) {
-      headers['Authorization'] = 'Bearer ' + BeatHttp.accessToken;
+    let authCtx: BeatAuthContext | null = null;
+    if (needAuth) {
+      authCtx = BeatHttp.beginAuthenticatedRequest();
+      if (authCtx.accessToken.length > 0) {
+        headers['Authorization'] = 'Bearer ' + authCtx.accessToken;
+      }
     }
     const url: string = BeatApiConfig.baseUrl() + apiPrefix + path;
     hilog.info(DOMAIN, TAG, 'HTTP 原始请求：%{public}s %{public}s', String(method), url);
@@ -302,6 +375,9 @@ export class BeatHttp {
         expectDataType: http.HttpDataType.STRING
       };
       const resp: http.HttpResponse = await client.request(url, opts);
+      if (authCtx !== null) {
+        BeatHttp.validateAuthenticatedRequest(authCtx);
+      }
       const out: BeatHttpRawResp = new BeatHttpRawResp();
       out.status = resp.responseCode;
       out.text = typeof resp.result === 'string' ? resp.result : String(resp.result);
@@ -309,6 +385,9 @@ export class BeatHttp {
       hilog.info(DOMAIN, TAG, 'HTTP 原始响应：%{public}s → %{public}d', url, out.status);
       return out;
     } catch (e) {
+      if (e instanceof BeatApiError) {
+        throw e;
+      }
       if (cancel !== null && cancel.cancelled) {
         throw new BeatApiError(BeatLocalErr.CANCELLED, '请求已取消');
       }

@@ -7,6 +7,7 @@ import { BeatHttp } from '../api/BeatHttp';
 import { BeatSync } from './BeatSync';
 import { BeatTimerSync } from './BeatTimerSync';
 import { BeatMigration } from './BeatMigration';
+import { BeatMembershipEntitlement } from './BeatMembershipEntitlement';
 
 export class BeatAccountGuard {
   static pause(): void {
@@ -25,10 +26,13 @@ export class BeatAccountGuard {
   /** 切换授权/登录阶段结束：保持账号管理暂停态，等待用户选择或关闭半模态 */
   static endAccountSwitch(): void {
     BeatRequestGate.endAccountSwitch();
+    BeatMembershipEntitlement.notifyAccountSettled();
   }
 
   static resume(): void {
     if (!BeatRequestGate.isBackgroundPaused()) {
+      BeatRequestGate.resumeBackground();
+      BeatMembershipEntitlement.notifyAccountSettled();
       return;
     }
     BeatRequestGate.resumeBackground();
@@ -36,5 +40,6 @@ export class BeatAccountGuard {
     BeatTimerSync.flush(null).catch((e: object) => {
     });
     BeatMigration.resumeSilently();
+    BeatMembershipEntitlement.notifyAccountSettled();
   }
 }

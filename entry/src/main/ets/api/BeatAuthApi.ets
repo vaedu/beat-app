@@ -11,9 +11,10 @@ import { http } from '@kit.NetworkKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { bundleManager } from '@kit.AbilityKit';
 import { BeatHttp, BeatApiError, BeatLocalErr } from './BeatHttp';
-import { BeatTokenStore } from './BeatTokenStore';
+import { BeatTokenStore, BeatTokenBundle } from './BeatTokenStore';
 import { BeatRequestGate } from './BeatRequestGate';
 import { BeatStore } from '../data/BeatStore';
+import { BeatMembershipEntitlement } from '../service/BeatMembershipEntitlement';
 import {
   BeatApiDevice, BeatApiUser, BeatLoginReq, BeatLoginData, BeatLoginEnvelope,
   BeatRefreshReq, BeatRefreshData, BeatRefreshEnvelope, BeatVoidEnvelope,
@@ -63,7 +64,7 @@ export class BeatAuthApi {
 
   /** API-AUTH-02：Refresh Token 续期（每次轮换，旧 Token 作废） */
   static async refresh(): Promise<BeatRefreshData> {
-    if (BeatRequestGate.isBackgroundPaused()) {
+    if (BeatRequestGate.isBackgroundPaused() || BeatRequestGate.isAuthRequestBlocked()) {
       throw new BeatApiError(BeatLocalErr.CANCELLED, '账号管理期间暂停 Token 续期');
     }
     if (BeatStore.getInstance().hasOwnerMismatch()) {
@@ -79,7 +80,8 @@ export class BeatAuthApi {
     req.deviceId = await BeatTokenStore.getDeviceId();
     const text: string = await BeatHttp.send(http.RequestMethod.POST, '/auth/token/refresh',
       JSON.stringify(req), false);
-    if (BeatRequestGate.currentEpoch() !== epoch || BeatRequestGate.isBackgroundPaused()) {
+    if (BeatRequestGate.currentEpoch() !== epoch || BeatRequestGate.isBackgroundPaused() ||
+      BeatRequestGate.isAuthRequestBlocked()) {
       throw new BeatApiError(BeatLocalErr.CANCELLED, '账号已切换，本次续期作废');
     }
     const env: BeatRefreshEnvelope = JSON.parse(text) as BeatRefreshEnvelope;
@@ -93,11 +95,19 @@ export class BeatAuthApi {
     return data;
   }
 
-  /** API-AUTH-05：查询当前用户信息（携带 Token） */
-  static async getUserInfo(): Promise<BeatApiUser> {
-    const text: string = await BeatAuthApi.authed((): Promise<string> => {
-      return BeatHttp.send(http.RequestMethod.GET, '/users/me', null, true);
-    });
+  /**
+   * API-AUTH-05：查询当前用户信息。
+   * accessToken 非空时使用独立请求头查询，不读写全局内存 Token、不参与 401 自动续期。
+   */
+  static async getUserInfo(accessToken: string | null = null): Promise<BeatApiUser> {
+    let text: string = '';
+    if (accessToken !== null) {
+      text = await BeatHttp.sendWithExplicitToken(http.RequestMethod.GET, '/users/me', null, accessToken);
+    } else {
+      text = await BeatAuthApi.authed((): Promise<string> => {
+        return BeatHttp.send(http.RequestMethod.GET, '/users/me', null, true);
+      });
+    }
     const env: BeatUserEnvelope = JSON.parse(text) as BeatUserEnvelope;
     if (env.code !== 0 || env.data === null || env.data === undefined) {
       throw new BeatApiError(env.code, env.message, 200);
@@ -156,7 +166,10 @@ export class BeatAuthApi {
       if (BeatRequestGate.currentEpoch() !== epoch) {
         throw new BeatApiError(BeatLocalErr.CANCELLED, '账号已切换，本次续期作废');
       }
-      await BeatTokenStore.saveTokens(data.accessToken, data.refreshToken);
+      await BeatTokenStore.saveTokens(data.accessToken, data.refreshToken,
+        BeatRequestGate.currentAuthUserId(), BeatRequestGate.currentAuthGeneration());
+      BeatTokenStore.finalizeTokenBundle().catch((e: object) => {
+      });
       BeatHttp.setAccessToken(data.accessToken);
       const retryText: string = await fn();
       if (BeatRequestGate.currentEpoch() !== epoch) {
@@ -168,35 +181,28 @@ export class BeatAuthApi {
 
   /**
    * 解析登录账号身份：登录响应未携带 user 或 userId 缺失时，
-   * 临时使用本次 accessToken 调 API-AUTH-05 补全（完成后恢复原内存 Token，不覆盖当前登录态）。
+   * 使用本次 accessToken 的独立请求头调 API-AUTH-05 补全，不修改全局内存 Token。
    */
   static async resolveLoginIdentity(data: BeatLoginData): Promise<BeatApiUser | null> {
     const existing: BeatApiUser | null = data.user;
     if (existing !== null && existing.userId !== undefined && existing.userId.length > 0) {
       return existing;
     }
-    const prevToken: string = BeatHttp.snapshotAccessToken();
     try {
-      BeatHttp.setAccessToken(data.accessToken);
-      const resolved: BeatApiUser = await BeatAuthApi.getUserInfo();
+      const resolved: BeatApiUser = await BeatAuthApi.getUserInfo(data.accessToken);
       data.user = resolved;
       return resolved;
     } catch (e) {
       return existing;
-    } finally {
-      BeatHttp.setAccessToken(prevToken);
     }
   }
 
-  /** 登录成功后的本地落地：Token 入 Asset Store，账号信息入本地库 */
+  /** 登录成功后的本地落地：Token Bundle、账号、游客归属、同步同意原子提交 */
   static async applyLogin(data: BeatLoginData): Promise<void> {
-    BeatRequestGate.nextEpoch();
-    await BeatTokenStore.saveTokens(data.accessToken, data.refreshToken);
-    BeatHttp.setAccessToken(data.accessToken);
     let user: BeatApiUser | null = data.user;
     if (user === null || user.userId === undefined || user.userId.length === 0) {
       try {
-        user = await BeatAuthApi.getUserInfo();
+        user = await BeatAuthApi.getUserInfo(data.accessToken);
         data.user = user;
       } catch (e) {
         // 保留登录响应已有信息，后续 ensureAccountInfo 重试补全
@@ -204,8 +210,8 @@ export class BeatAuthApi {
     }
     const userId: string = user !== null && user.userId !== undefined ? user.userId : '';
     let nickname: string = '华为用户';
-    if (user !== null && user.nickname !== null && user.nickname !== undefined
-      && user.nickname.length > 0) {
+    if (user !== null && user.nickname !== null && user.nickname !== undefined &&
+      user.nickname.length > 0) {
       nickname = user.nickname;
     }
     let avatarUrl: string = '';
@@ -214,15 +220,42 @@ export class BeatAuthApi {
     }
     const createdAt: number = user !== null && user.createdAt !== undefined
       ? user.createdAt : Date.now();
-    await BeatStore.getInstance().loginWithAccount(userId, nickname, avatarUrl, createdAt);
-    // 游客态首次登录：本地未归属数据（含遗留队列/同步键）直接归纳到当前登录账号
-    if (userId.length > 0) {
-      await BeatStore.getInstance().adoptUnownedLegacyData(userId);
+    const authGeneration: string = BeatRequestGate.generateAuthGeneration();
+    const oldBundle: BeatTokenBundle | null = await BeatTokenStore.snapshotTokenBundle();
+    const store: BeatStore = BeatStore.getInstance();
+    let tokenSaved: boolean = false;
+    BeatRequestGate.beginAccountCommit();
+    try {
+      BeatRequestGate.nextEpoch();
+      await BeatTokenStore.saveTokens(data.accessToken, data.refreshToken, userId, authGeneration);
+      tokenSaved = true;
+      store.beginVersionBatch();
+      try {
+        await store.commitLoginAuthData(userId, nickname, avatarUrl, createdAt, data.syncConsented === true);
+      } catch (e) {
+        store.endVersionBatch();
+        tokenSaved = false;
+        await BeatTokenStore.rollbackTokenBundle(oldBundle);
+        throw e as Error;
+      }
+      BeatHttp.setAuthSession(data.accessToken, userId, authGeneration);
+      store.endVersionBatch();
+      await BeatTokenStore.finalizeTokenBundle();
+    } catch (e) {
+      if (tokenSaved) {
+        tokenSaved = false;
+        await BeatTokenStore.rollbackTokenBundle(oldBundle);
+      }
+      throw e as Error;
+    } finally {
+      BeatRequestGate.endAccountCommit();
+      BeatMembershipEntitlement.notifyAccountSettled();
     }
-    // 登录响应携带云同步同意状态（API-SYNC-04），刷新本地缓存（无 policyVersion 时保留）
-    await BeatStore.getInstance().setSyncConsented(data.syncConsented === true, '');
-    // 登录响应未带昵称/头像时，通过 API-AUTH-05 补拉（AUTH-010）
-    await BeatAuthApi.ensureAccountInfo(true);
+    try {
+      await BeatAuthApi.ensureAccountInfo(true);
+    } catch (e) {
+      // 资料补全沿用原有静默失败语义
+    }
   }
 
   /**
@@ -262,9 +295,10 @@ export class BeatAuthApi {
   /** 清除本地登录态（Token + 账号信息，不影响游客数据） */
   static async clearLocal(): Promise<void> {
     BeatRequestGate.nextEpoch();
-    BeatHttp.clearAccessToken();
+    BeatHttp.clearAuthSession();
     await BeatTokenStore.clearAll();
     await BeatStore.getInstance().logout();
+    BeatMembershipEntitlement.notifyAccountSettled();
   }
 
   /**
@@ -274,19 +308,23 @@ export class BeatAuthApi {
    * 返回是否恢复登录态。
    */
   static async restoreOnLaunch(): Promise<boolean> {
-    const refreshToken: string = await BeatTokenStore.getRefreshToken();
-    if (refreshToken.length === 0) {
+    const store: BeatStore = BeatStore.getInstance();
+    const bundle: BeatTokenBundle | null = await BeatTokenStore.recoverOnLaunch(store.getCurrentAccountId());
+    if (bundle === null || bundle.refreshToken.length === 0) {
       return false;
     }
     try {
+      BeatHttp.setAuthSession(bundle.accessToken, bundle.userId, bundle.authGeneration);
       const epoch: number = BeatRequestGate.currentEpoch();
       const data: BeatRefreshData = await BeatAuthApi.refresh();
       if (BeatRequestGate.currentEpoch() !== epoch) {
         return false;
       }
-      await BeatTokenStore.saveTokens(data.accessToken, data.refreshToken);
+      await BeatTokenStore.saveTokens(data.accessToken, data.refreshToken,
+        bundle.userId, bundle.authGeneration);
+      BeatTokenStore.finalizeTokenBundle().catch((e: object) => {
+      });
       BeatHttp.setAccessToken(data.accessToken);
-      const store: BeatStore = BeatStore.getInstance();
       if (!store.isLogged()) {
         // 本地账号信息缺失（如数据被部分清理）：补拉用户信息
         const user: BeatApiUser = await BeatAuthApi.getUserInfo();

@@ -207,9 +207,11 @@ export class BeatEntitlementResult {
   expiresAt: number = 0;
   errCode: number = 0;
   errMsg: string = '';
+  /** ok / failed / gated / stale */
+  status: string = '';
 
   constructor(ok: boolean = false, state: string = '', active: boolean = false, permanent: boolean = false,
-    expiresAt: number = 0, errCode: number = 0, errMsg: string = '') {
+    expiresAt: number = 0, errCode: number = 0, errMsg: string = '', status: string = '') {
     this.ok = ok;
     this.state = state;
     this.active = active;
@@ -217,6 +219,7 @@ export class BeatEntitlementResult {
     this.expiresAt = expiresAt;
     this.errCode = errCode;
     this.errMsg = errMsg;
+    this.status = status;
   }
 }
 

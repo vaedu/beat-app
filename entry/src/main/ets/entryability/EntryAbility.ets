@@ -12,6 +12,8 @@ import { BeatLegacyReminder } from '../service/BeatLegacyReminder';
 import { BeatBreakpoint } from '../utils/BeatBreakpoint';
 
 const DOMAIN = 0x0000;
+/** 底部安全区避让下限（vp）：UX 规范要求导航条底部避让不小于 28vp */
+const MIN_SAFE_BOTTOM_VP: number = 28;
 
 export default class EntryAbility extends UIAbility {
   /** 主窗口引用：供 onConfigurationUpdate 刷新系统栏内容色 */
@@ -191,7 +193,13 @@ export default class EntryAbility extends UIAbility {
       const bottomPx: number = Math.max(sys.bottomRect.height, nav.bottomRect.height);
       // 同时发布原始 px，由页面用 UIContext.px2vp 按当前窗口密度换算（折叠屏内外屏密度不同）
       AppStorage.setOrCreate('beatSafeBottomPx', bottomPx);
-      AppStorage.setOrCreate('beatSafeBottom', bottomPx / scale);
+      // 折叠屏展开态等场景实际避让区可能略小于 28vp：夹紧到下限，确保导航条底部避让 ≥28vp
+      let bottomVp: number = bottomPx / scale;
+      if (!Number.isFinite(bottomVp) || bottomVp < MIN_SAFE_BOTTOM_VP) {
+        bottomVp = MIN_SAFE_BOTTOM_VP;
+      }
+      AppStorage.setOrCreate('beatSafeBottom', bottomVp);
+      hilog.info(DOMAIN, 'testTag', 'safeInsets bottomPx=%{public}d bottomVp=%{public}s', bottomPx, String(bottomVp));
     } catch (err) {
       hilog.error(DOMAIN, 'testTag', 'Failed to get avoid area. Cause: %{public}s', JSON.stringify(err));
     }

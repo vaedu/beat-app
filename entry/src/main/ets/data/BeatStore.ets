@@ -132,6 +132,9 @@ export class BeatStore {
   syncFails: Map<string, BeatSyncFailInfo> = new Map<string, BeatSyncFailInfo>();
   /** 新记录入队回调（BeatSync 注册，避免数据层反向依赖服务层） */
   onSyncEnqueued: (() => void) | null = null;
+  /** 版本号批量合并：账号提交期间只触发一次页面刷新 */
+  private versionBatchDepth: number = 0;
+  private versionBatchDirty: boolean = false;
 
   private db(): relationalStore.RdbStore {
     if (this.rdb === null) {
@@ -387,12 +390,34 @@ export class BeatStore {
     await this.db().delete(pred);
   }
 
-  bumpVersion(): void {
+  beginVersionBatch(): void {
+    this.versionBatchDepth++;
+  }
+
+  endVersionBatch(): void {
+    if (this.versionBatchDepth > 0) {
+      this.versionBatchDepth--;
+    }
+    if (this.versionBatchDepth === 0 && this.versionBatchDirty) {
+      this.versionBatchDirty = false;
+      this.flushVersionBump();
+    }
+  }
+
+  private flushVersionBump(): void {
     let v: number | undefined = AppStorage.get<number>('beatVersion');
     if (v === undefined) {
       v = 0;
     }
     AppStorage.setOrCreate('beatVersion', v + 1);
+  }
+
+  bumpVersion(): void {
+    if (this.versionBatchDepth > 0) {
+      this.versionBatchDirty = true;
+      return;
+    }
+    this.flushVersionBump();
   }
 
   /** 新工时记录 ID：UUID（接口文档 1.6 资源级幂等，record.id 由客户端生成） */
@@ -3620,6 +3645,66 @@ export class BeatStore {
 
   isLogged(): boolean {
     return this.account !== null;
+  }
+
+  /**
+   * 账号登录核心提交：账号记录 + 游客数据归属 + 同步同意在同一个 DB 事务中完成。
+   * 事务失败时 DB 自动回滚且不修改内存账号/归属/同意状态，由 applyLogin 再回滚 Token。
+   */
+  async commitLoginAuthData(userId: string, nickname: string, avatarUrl: string,
+    createdAt: number, consent: boolean): Promise<void> {
+    const acc: BeatAccount = new BeatAccount();
+    acc.userId = userId;
+    acc.nickname = nickname;
+    acc.avatar = 'smile';
+    acc.avatarUrl = avatarUrl;
+    acc.createdAt = createdAt > 0 ? createdAt : Date.now();
+    const canAdopt: boolean = userId.length > 0 && this.dataOwnerId.length === 0;
+    const consentOwner: string = userId.length > 0 ? userId : this.dataOwnerId;
+    let policyAfter: string = this.syncPolicyVersion;
+    try {
+      await this.withTx(async (): Promise<void> => {
+        await this.kvSet('account', JSON.stringify(acc));
+        if (canAdopt) {
+          await this.kvSet('local_data_owner_id', userId);
+          const predQ: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_queue');
+          predQ.equalTo('owner_id', '');
+          const rowQ: relationalStore.ValuesBucket = { 'owner_id': userId };
+          await this.db().update(rowQ, predQ);
+          const predE: relationalStore.RdbPredicates = new relationalStore.RdbPredicates('sync_entity');
+          predE.equalTo('owner_id', '');
+          const rowE: relationalStore.ValuesBucket = { 'owner_id': userId };
+          await this.db().update(rowE, predE);
+          const oldKeys: string[] = ['sync_consented', 'sync_policy_version', 'sync_cursor',
+            'sync_backfill_done', 'sync_backfill_done_v2'];
+          for (let i = 0; i < oldKeys.length; i++) {
+            const oldVal: string | null = await this.kvGet(oldKeys[i]);
+            if (oldVal !== null) {
+              const newKey: string = this.syncKeyForOwner(userId, oldKeys[i]);
+              if (await this.kvGet(newKey) === null) {
+                await this.kvSet(newKey, oldVal);
+              }
+            }
+          }
+          const pv: string | null = await this.kvGet(this.syncKeyForOwner(userId, 'sync_policy_version'));
+          policyAfter = pv === null ? '' : pv;
+        }
+        await this.kvSet(this.syncKeyForOwner(consentOwner, 'sync_consented'), consent ? '1' : '0');
+        if (!consent) {
+          await this.kvSet(this.syncKeyForOwner(consentOwner, 'sync_backfill_done'), '0');
+          await this.kvSet(this.syncKeyForOwner(consentOwner, 'sync_backfill_done_v2'), '0');
+        }
+      });
+    } catch (e) {
+      throw e as Error;
+    }
+    this.account = acc;
+    if (canAdopt) {
+      this.dataOwnerId = userId;
+    }
+    this.syncConsented = consent;
+    this.syncPolicyVersion = policyAfter;
+    this.bumpVersion();
   }
 
   /** 华为账号登录成功：缓存后端返回的账号信息（AUTH-001） */

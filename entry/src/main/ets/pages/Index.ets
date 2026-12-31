@@ -43,6 +43,8 @@ const GUIDE_STEPS: string[] = [
 
 const DOMAIN = 0x0000;
 const TAG = 'beat';
+/** 底部安全区避让下限（vp）：UX 规范要求导航条底部避让不小于 28vp */
+const MIN_SAFE_BOTTOM_VP: number = 28;
 
 /**
  * 底部页签栏样式适配：
@@ -145,10 +147,15 @@ struct Index {
     this.syncSafeBottom();
   }
 
-  /** 用当前窗口的 UIContext.px2vp 换算底部避让 px，避免折叠屏内外屏密度差异导致换算偏小 */
+  /** 用当前窗口的 UIContext.px2vp 换算底部避让 px，避免折叠屏内外屏密度差异导致换算偏小；并夹紧下限 28vp */
   private syncSafeBottom(): void {
     if (this.safeBottomPx > 0) {
-      AppStorage.setOrCreate('beatSafeBottom', this.getUIContext().px2vp(this.safeBottomPx));
+      let vp: number = this.getUIContext().px2vp(this.safeBottomPx);
+      if (!Number.isFinite(vp) || vp < MIN_SAFE_BOTTOM_VP) {
+        vp = MIN_SAFE_BOTTOM_VP;
+      }
+      AppStorage.setOrCreate('beatSafeBottom', vp);
+      hilog.info(DOMAIN, TAG, 'safeBottom sync px=%{public}d vp=%{public}s', this.safeBottomPx, String(vp));
     }
   }
 

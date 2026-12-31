@@ -11,7 +11,7 @@ import { fileIo as fs } from '@kit.CoreFileKit';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { BeatApiConfig } from './BeatApiConfig';
-import { BeatHttp, BeatApiError, BeatLocalErr } from './BeatHttp';
+import { BeatHttp, BeatApiError, BeatLocalErr, BeatAuthContext } from './BeatHttp';
 import { BeatFeedbackAttachmentData, BeatFeedbackAttachmentEnvelope, BeatFeedbackSubmitReq,
   BeatFeedbackSubmitData, BeatFeedbackSubmitEnvelope } from './BeatApiModels';
 
@@ -101,11 +101,12 @@ export class BeatFeedbackApi {
     body.set(new Uint8Array(bytes), headBytes.length);
     body.set(tailBytes, headBytes.length + bytes.byteLength);
 
+    const authCtx: BeatAuthContext = BeatHttp.beginAuthenticatedRequest();
     const headers: Record<string, string> = {
       'Content-Type': 'multipart/form-data; boundary=' + boundary,
       'X-App-Version': BeatHttp.appVersion()
     };
-    const auth: Record<string, string> = BeatHttp.authHeaders();
+    const auth: Record<string, string> = BeatHttp.authHeadersFor(authCtx);
     const authKeys: string[] = Object.keys(auth);
     authKeys.forEach((k: string) => {
       headers[k] = auth[k];
@@ -123,6 +124,7 @@ export class BeatFeedbackApi {
         expectDataType: http.HttpDataType.STRING
       };
       const resp: http.HttpResponse = await client.request(url, opts);
+      BeatHttp.validateAuthenticatedRequest(authCtx);
       const status: number = resp.responseCode;
       const text: string = typeof resp.result === 'string' ? resp.result : String(resp.result);
       hilog.info(DOMAIN, TAG, '上传反馈附件响应：%{public}d → %{public}s', status, text);

@@ -97,13 +97,14 @@ export class BeatMembershipApi {
   }
 
   /**
-   * 拉取当前账号会员权益（需登录）：
-   * - GET /api/v3/membership（needAuth=true）；
+   * 拉取当前账号会员权益（需登录，API-VIP-01）：
+   * - GET /api/v3/membership?userId=<当前账号 userId>（needAuth=true）；
+   * - 后端校验 userId 与 Token 中 userId 不一致返回 30001；
    * - code !== 0 或 data 为空抛 BeatApiError，由权益服务归一为失败结果。
    */
-  static async fetchMembership(): Promise<MembershipStatusData> {
+  static async fetchMembership(userId: string): Promise<MembershipStatusData> {
     const text: string = await BeatHttp.send(http.RequestMethod.GET,
-      '/membership', null, true, null, '/api/v3');
+      '/membership?userId=' + encodeURIComponent(userId), null, true, null, '/api/v3');
     const env: MembershipEnvelope = JSON.parse(text) as MembershipEnvelope;
     if (env.code !== 0) {
       throw new BeatApiError(env.code, env.message, 200);
